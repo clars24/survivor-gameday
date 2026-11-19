@@ -131,6 +131,7 @@
     letter-spacing: .03em; font-size: 18px; font-weight: 700; margin: 0 0 2px; }
   .panel .sub { color: var(--ink-3); font-size: 11.5px; margin: 0 0 8px; }
   .hint { color: var(--ink-2); font-size: 12.5px; margin: 4px 0 8px; max-width: 72ch; }
+  .offbox { display: inline-block; margin: 2px 10px 2px 0; white-space: nowrap; font-weight: 600; }
   .s { font-size: 12px; color: var(--ink-2); } .s2 { font-size: 11.5px; color: var(--ink-3); font-weight: 400; }
   code { background: var(--card-2); border-radius: 4px; padding: 0 4px; font-size: 12px; }
 
@@ -459,7 +460,7 @@ function normalizeState() {
     if (!state[k]) state[k] = {};
     for (const c of CONTEST_KEYS) if (!state[k][c]) state[k][c] = k === "names" ? [] : {};
   }
-  for (const k of ["sizes", "results", "winp", "share"]) if (!state[k]) state[k] = {};
+  for (const k of ["sizes", "results", "winp", "share", "off"]) if (!state[k]) state[k] = {};   // off[c][leg] = games we are KNOWN to be off
   if (!state.pool) state.pool = {};        // packed entry-level pool (see packPool)
   if (!state.money) state.money = { pots: {}, fees: {} };
   if (!state.money.pots) state.money.pots = {};
@@ -871,11 +872,15 @@ function ourPickDates(c, leg) {
       if (lv && lv.date) dates.add(lv.date);
     }
   }
+  // games Chris has told us we hold NO (further) picks on this leg — e.g. "0 in Circa on HOU" before the
+  // Sunday picks are known (Nov 19 2026). They leave the neutral pool like an entered pick's day does.
+  dates.off = new Set(((state.off || {})[c] || {})[leg.id] || []);
   return dates;
 }
 function gameOutOfPool(g, dates) {
   const k = gameKey(g);
   if (state.results[k]) return true;
+  if (dates && dates.off && dates.off.has(k)) return true;
   const lv = live.games[k];
   if (!lv || !lv.date) return false;
   return !!dates && dates.has(lv.date);
@@ -1481,8 +1486,8 @@ function isLiveGame(g) {
 /* Path bumped to /gameday2026b when the flash-loop fix shipped: tabs still running the pre-fix build
  * fight over the OLD path and can never clobber this one. */
 const SYNC_URL = "https://survivor-gameday-default-rtdb.firebaseio.com/gameday2026b";
-const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "money", "share", "_sync"];
-const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, money: 2, share: 2, _sync: 1 };
+const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "money", "share", "off", "_sync"];
+const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, money: 2, share: 2, off: 2, _sync: 1 };
 const glue = { last: "", es: null, timer: null, pushing: false, pendingRemote: null, on: false,
                editor: false, user: null };
 /* Firebase web config — not secret; the database rules are the lock. */
@@ -1784,7 +1789,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1794602943233";
+const BUILD_ID = "1795131167383";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2770,8 +2775,16 @@ function pickEditorHtml(c, b) {
     const badge = sh < 1 ? ` <span class="s2" title="we own ${Math.round(sh * 100)}% of this entry">(${Math.round(sh * 100)}% owned)</span>` : "";
     return `<tr class="${alive ? "" : "dead"}"><td>${esc(n)}${badge}${alive ? "" : " <span class='stL'>eliminated</span>"}</td><td>${cells}</td></tr>`;
   }).join("");
+  const offBoxes = b.legs.map(leg => {
+    const off = new Set(((state.off || {})[c] || {})[leg.id] || []);
+    const boxes = leg.games.filter(g => !state.results[gameKey(g)]).map(g => {
+      const k = gameKey(g);
+      return `<label class="offbox"><input type="checkbox" class="offgame" data-c="${c}" data-leg="${leg.id}" data-game="${k}" ${off.has(k) ? "checked" : ""}> ${g.away}@${g.home}</label>`;
+    }).join(" ");
+    return boxes ? `<div class="hint">${b.legs.length > 1 ? leg.label + ": " : ""}Games we are <b>known to be off</b> (entries without a pick are priced as not on these): ${boxes}</div>` : "";
+  }).join("");
   return `<table class="edit"><tbody>${rows}</tbody></table>
-    <div class="hint">Used teams are hidden from each entry's dropdown. Imports fill these automatically when an entry name matches.</div>`;
+    <div class="hint">Used teams are hidden from each entry's dropdown. Imports fill these automatically when an entry name matches.</div>${offBoxes}`;
 }
 
 /** Setup textarea <-> names + share map. A line "NAME @50%" (or "@0.5") marks a part-owned entry. */
@@ -2878,6 +2891,15 @@ function wireContestView(c) {
   });
   cv.querySelectorAll("button.impbtn").forEach(b => b.onclick = () => runImport(b.dataset.c));
   cv.querySelectorAll("button.ourbtn").forEach(b => b.onclick = () => loadOurPicks(b.dataset.c));
+  cv.querySelectorAll("input.offgame").forEach(cb => cb.onchange = () => {
+    const { c: cc, leg, game } = cb.dataset;
+    if (!state.off) state.off = {};
+    const O = state.off[cc] || (state.off[cc] = {});
+    const cur = new Set(O[leg] || []);
+    if (cb.checked) cur.add(game); else cur.delete(game);
+    if (cur.size) O[leg] = [...cur]; else delete O[leg];
+    touch();
+  });
   cv.querySelectorAll("button.impattach").forEach(b => b.onclick = () =>
     cv.querySelector(`input.impfile[data-c="${b.dataset.c}"]`).click());
   cv.querySelectorAll("input.impfile").forEach(inp => inp.onchange = async () => {
