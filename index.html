@@ -1819,7 +1819,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1795968144660";
+const BUILD_ID = "1795977418516";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2544,7 +2544,7 @@ function renderEntList(c, b) {
  *  the week's import is entry-level (the pool holds every entry's two picks); a projection or per-team totals
  *  only carry each team's share, so pairs are then ESTIMATED with the engine's own pair model (legPairs:
  *  P(i,j) = a_i·a_j, fitted so each team's pairs sum back to its share, 0 for two sides of one game). */
-let comboShowAll = false;
+let comboShowAll = true;
 const COMBO_CAP = 40;
 function comboTableHtml(c, b) {
   const legs = b.legs;
