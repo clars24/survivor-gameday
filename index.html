@@ -489,23 +489,25 @@ function ownOf(c, n) {
   const v = Number(state.share && state.share[c] && state.share[c][n]);
   return v > 0 && v < 1 ? v : 1;
 }
-/* Worth multipliers (Nov 29 2026): state.worth[c][name] = { x, week } says the entry is worth x average
- * entries THIS week only (better remaining teams), to see how the rooting numbers move. The extra worth
- * comes out of every other entry in the pool — the field and our other entries alike — so the pool's total
- * value is unchanged: with N entries entering the week's leg in play and boosted worth X over nb entries,
- * every other entry is worth k = (N − X) / (N − nb). The engine prices pot shares as ours ÷ (ours + field),
- * so dividing through by k (boosted x/k, everyone else 1) is the same thing without touching the field
- * terms. Live only while `week` equals the stored week: once Monday night is final the week rolls and the
- * table is inert — face value again. The "started" basis (namesWeight with no list) stays ownership-only. */
+/* Worth multipliers (Nov 29 2026): state.worth[c][name] = { x } says the entry is worth x average entries
+ * (better remaining teams) — the group's valuation sheet, reloaded every week. The extra worth comes out of
+ * every other entry in the pool — the field and our other entries alike — so the pool's total value is
+ * unchanged: with N entries in the pool the sheet was run on (state.worth[c]._base.N, else the field
+ * entering the week's leg in play) and worth X over nb listed entries, every other entry is worth
+ * k = (N − X) / (N − nb). The engine prices pot shares as ours ÷ (ours + field), so dividing through by k
+ * (listed x/k, everyone else 1) is the same thing without touching the field terms. The table stays in
+ * force until it is replaced, and the start-of-week / start-of-today replays price with the same weights,
+ * so a multiplier never shows up as a gain on the week. The "started" basis (namesWeight with no list)
+ * stays ownership-only. */
 let WORTH = {};
 function worthRefresh() {
   WORTH = {};
   for (const c of CONTEST_KEYS) {
     const tab = (state.worth || {})[c] || {};
-    const boosted = Object.keys(tab).filter(n => tab[n] && Number(tab[n].week) === week && Number(tab[n].x) > 0 && (state.names[c] || []).includes(n));
+    const boosted = Object.keys(tab).filter(n => n[0] !== "_" && tab[n] && Number(tab[n].x) > 0 && (state.names[c] || []).includes(n));
     if (!boosted.length) continue;
-    let N = 0;
-    for (const leg of legsForWeek(c, week)) { const fd = state.field[c][leg.id]; if (fd && fd.alive > 0) N = Number(fd.alive); }
+    let N = tab._base && Number(tab._base.N) > 0 ? Number(tab._base.N) : 0;   // the sheet's pool basis
+    if (!N) for (const leg of legsForWeek(c, week)) { const fd = state.field[c][leg.id]; if (fd && fd.alive > 0) N = Number(fd.alive); }
     const X = boosted.reduce((t, m) => t + Number(tab[m].x), 0);
     const k = N > boosted.length && N > X ? (N - X) / (N - boosted.length) : 1;
     WORTH[c] = { k, N, m: {} };
@@ -1844,7 +1846,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1795987858224";
+const BUILD_ID = "1795989521021";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2404,7 +2406,7 @@ function renderContestView(c, b) {
           <span class="v gold">${fmtN(b.Mn)}<span class="of">/${fmtN(nAll)} started</span></span>
           <span class="s2">${fmtN(b.Min0N)} entered the week</span>
           ${partOwned ? `<span class="s2" title="ownership-weighted: our share of each entry">owned ${fmtEnt(Math.round(b.M * 100) / 100)} alive · ${fmtEnt(Math.round(b.Min0 * 100) / 100)} entered · ${fmtEnt(Math.round(wAll * 100) / 100)} started</span>` : ""}
-          ${WORTH[c] ? `<span class="s2" title="worth multipliers this week only (reset to face value once the week is final); the extra comes out of every other entry in the ${fmtN(WORTH[c].N)}-entry pool so its total value is unchanged">worth this week: ${Object.keys(WORTH[c].m).map(m => esc(m) + " ×" + state.worth[c][m].x).join(", ")} · every other entry ×${WORTH[c].k.toFixed(3)}</span>` : ""}
+          ${WORTH[c] ? (() => { const ks = Object.keys(WORTH[c].m), xs = ks.map(m => Number(state.worth[c][m].x)); return `<span class="s2" title="worth multipliers from the group's valuation sheet: ${esc(ks.map(m => m + " ×" + state.worth[c][m].x).join(", "))} — the extra comes out of every other entry in the ${fmtN(WORTH[c].N)}-entry pool so its total value is unchanged">worth-weighted: ${ks.length} ${ks.length === 1 ? "entry" : "entries"} ×${Math.min(...xs).toFixed(2)}–${Math.max(...xs).toFixed(2)} · every other entry ×${WORTH[c].k.toFixed(3)}</span>`; })() : ""}
           ${line("var(--money)", `${fmtN(wt.oursSurvN)} survived · ${oPct(wt.oursSurv)}`)}
           ${line("var(--gold)", `${fmtN(wt.oursPendN)} pending · ${oPct(wt.oursPend)}`)}
           ${line("var(--bad)", `${fmtN(wt.oursElimN)} eliminated · ${oPct(wt.oursElim)}`)}</div>
@@ -2821,7 +2823,7 @@ function pickEditorHtml(c, b) {
     const sh = ownOf(c, n);
     const wx = (state.worth[c] || {})[n];
     const badge = (sh < 1 ? ` <span class="s2" title="we own ${Math.round(sh * 100)}% of this entry">(${Math.round(sh * 100)}% owned)</span>` : "") +
-      (wx && Number(wx.week) === week ? ` <span class="s2" title="worth multiplier, this week only">(${wx.x}× worth W${week})</span>` : "");
+      (wx && Number(wx.x) > 0 ? ` <span class="s2" title="worth multiplier from the group's valuation sheet">(${wx.x}× worth)</span>` : "");
     return `<tr class="${alive ? "" : "dead"}"><td>${esc(n)}${badge}${alive ? "" : " <span class='stL'>eliminated</span>"}</td><td>${cells}</td></tr>`;
   }).join("");
   const offBoxes = b.legs.map(leg => {
