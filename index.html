@@ -520,7 +520,7 @@ function namesWeight(c, names) { const f = names ? shareOf : ownOf; return (name
 /** Format an entry count that may be fractional: 16, 16.5, 0.5. */
 const fmtEnt = v => Number.isInteger(v) ? String(v) : (Math.round(v * 100) / 100).toString();
 /** Entry counts: the number of entries we are on, with our owned share in parentheses when it differs. */
-const fmtHeads = (n, w) => fmtN(n) + (Math.abs(n - w) > 0.005 ? ` <span class="s2">(${fmtEnt(w)})</span>` : "");
+const fmtHeads = (n, w) => fmtN(n);   // head counts only — the worth/ownership-weighted mass stays in the EV math, not the captions (Corey, Nov 30 2026)
 /* Everything read back from the shared store is validated before use: team tokens against NAMES,
  * numbers through Number(). The store is world-writable by design, so the page must stay safe even
  * against hand-crafted junk written directly into it. */
@@ -1846,7 +1846,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1795989521021";
+const BUILD_ID = "1796087213097";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
