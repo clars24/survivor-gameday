@@ -223,7 +223,6 @@
     th.mo { display: table-cell; }
     .oppn { display: none; }
     .lscore { display: none; }
-    .r5live .lscore { display: inline; }   /* the "playing right now" chips keep their score on phones */
     .th-full, .m-full { display: none; }
     .th-sm, .m-sm { display: inline; }
     .mh { display: none !important; }
@@ -1854,7 +1853,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1796580986465";
+const BUILD_ID = "1796581238728";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2147,19 +2146,19 @@ function top5Html(R, R0, contest) {
   const day = R0 ? top5List(R0, contest) : [];
   const now = top5List(R, contest);
   const playing = top5List(R, contest, isLiveGame);   // Corey, Dec 6 2026: "TOP 5 playing right now" between the two rows
-  const chip = (x, i, marks, score) => {
+  const chip = (x, i, marks) => {
     let mark = "", cls = "";
     if (marks) {
       const res = resultOf(x.g);   // REAL results (DAY_MODE is off while rendering)
       if (res === x.t) { mark = ` <span class="r5m win">✓</span>`; cls = " win"; }
       else if (res) { mark = ` <span class="r5m lose">✗</span>`; cls = " lose"; }
     }
-    return `<span class="r5chip${cls}"><span class="rk">${i + 1}</span>${logo(x.t)} <b>${x.t}</b><span class="r5v">${sw2(x.v)}</span>${score ? liveTag(x.g, x.t) : ""}${mark}</span>`;
+    return `<span class="r5chip${cls}"><span class="rk">${i + 1}</span>${logo(x.t)} <b>${x.t}</b><span class="r5v">${sw2(x.v)}</span>${mark}</span>`;
   };
-  const row = (label, list, marks, cls, score) => list.length
-    ? `<div class="root5${cls ? " " + cls : ""}"><span class="r5label">${label}</span>` + list.map((x, i) => chip(x, i, marks, score)).join("") + `</div>` : "";
+  const row = (label, list, marks, cls) => list.length
+    ? `<div class="root5${cls ? " " + cls : ""}"><span class="r5label">${label}</span>` + list.map((x, i) => chip(x, i, marks)).join("") + `</div>` : "";
   const out = row("Top 5 rooting interests — now", now, false, "r5now")
-    + row("Top 5 rooting interests — playing right now", playing, false, "r5live", true)
+    + row("Top 5 rooting interests — playing right now", playing, false, "r5live")   // no score/clock on the chips (Corey, Dec 6 2026)
     + row("Top 5 rooting interests — " + (DAY_FROM ? "start of today" : "start of week"), day, true);
   return out || `<div class="root5"><span class="r5label">Top 5 to root for</span>
     <span class="s2">appears once entry names and this week's picks are loaded — nothing is worth money yet</span></div>`;
