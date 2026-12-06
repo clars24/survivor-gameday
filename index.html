@@ -1846,7 +1846,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1796087213097";
+const BUILD_ID = "1796576214121";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2702,15 +2702,22 @@ function combosHtml(c, b) {
       return parts.join(" <span class='s2'>+</span> ");
     }).join(" <span class='s2'>·</span> ");
     const sh = shareOf(c, n);
+    /* Badge: ownership and the sheet's worth multiplier as two separate facts. The combined weight
+     * (sh = own × worth ÷ k) drives the maths but is not "owned", and a weight ≥ 1 is still worth showing. */
+    const own = ownOf(c, n), wx = (state.worth[c] || {})[n], hasX = !!(wx && Number(wx.x) > 0);
+    const facts = [];
+    if (own < 1) facts.push(`${Math.round(own * 100)}% owned`);
+    if (hasX) facts.push(`${wx.x}× worth`);
+    const badge = facts.length ? ` <span class="s2" title="we own ${Math.round(own * 100)}% of this entry${hasX ? "; worth multiplier from the group's valuation sheet" : ""}">(${facts.join(" · ")})</span>` : "";
     const status = lost ? `<span class="stL">✗ out</span>` : !pending ? `<span class="stW">✓ through</span>` : `<span class="stP">pending</span>`;
-    return { n, sh, cells, adv: lost ? 0 : adv, lost, pending, missing, status };
+    return { n, sh, badge, cells, adv: lost ? 0 : adv, lost, pending, missing, status };
   });
   rows.sort((a, b2) => (a.lost - b2.lost) || (b2.adv - a.adv) || a.n.localeCompare(b2.n));
   const eM = rows.reduce((x, r) => x + r.sh * r.adv, 0);
   const anyMissing = rows.some(r => r.missing);
   const multi = b.legs.some(l => l.picks > 1);
   const body = rows.map(r => `<tr class="${r.lost ? "dead" : ""}">
-      <td>${esc(r.n)}${r.sh < 1 ? ` <span class="s2">(${Math.round(r.sh * 100)}% owned)</span>` : ""}</td>
+      <td>${esc(r.n)}${r.badge}</td>
       <td style="white-space:nowrap">${r.cells}</td>
       <td class="num" style="font-weight:600">${r.lost ? "0%" : (100 * r.adv).toFixed(1) + "%"}</td>
       <td class="num">${r.status}</td></tr>`).join("");
