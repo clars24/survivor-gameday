@@ -516,6 +516,11 @@ function worthRefresh() {
 }
 function worthOf(c, n) { const w = WORTH[c]; return w && w.m[n] > 0 ? w.m[n] : 1; }
 function shareOf(c, n) { return ownOf(c, n) * worthOf(c, n); }
+/* Pool units (Dec 6 2026): a listed entry is x/k units of the pool, not one, so the pool it is priced
+ * against must grow by (x/k − 1) for each of our alive entries — ownership does not enter, the whole entry
+ * sits in the pool. Without this the sheet's $597,514 for a 1.98× Circa entry priced at $608K on the site
+ * (pot × 4.45 ÷ 83 instead of ÷ 84.45). Every pot share is pot × M ÷ (F + U), U = extraUnits(alive ours). */
+function extraUnits(c, names) { let u = 0; for (const n of names || []) u += worthOf(c, n) - 1; return u; }
 function namesWeight(c, names) { const f = names ? shareOf : ownOf; return (names || state.names[c] || []).reduce((s, n) => s + f(c, n), 0); }
 /** Format an entry count that may be fractional: 16, 16.5, 0.5. */
 const fmtEnt = v => Number.isInteger(v) ? String(v) : (Math.round(v * 100) / 100).toString();
@@ -753,7 +758,7 @@ function contestStartEV(c) {
 /** Start-of-week EV: in the contest's first week it IS the contest start; afterwards pro-rata entering. */
 function weekStartEV(c, b) {
   if (legIndex(c, b.legs[0].id) === 0) return contestStartEV(c);
-  return b.Fin0 > 0 ? b.pot * b.Min0 / Math.max(b.Fin0, b.Min0N) : 0;
+  return b.Fin0 > 0 ? b.pot * b.Min0 / (Math.max(b.Fin0, b.Min0N) + (b.Uin0 || 0)) : 0;
 }
 function potOf(c) {
   const o = Number(state.money.pots[c]);
@@ -1136,9 +1141,10 @@ function scenarioEV(c, legs, hyp, entries, Fin0, Min0, pot, out) {
     const key = req.map(r => r.k + (r.home ? "H" : "A")).sort().join("|") + "#" +
                 nl.map(x => x.miss + ":" + x.Xm.toFixed(4)).join(",");
     const s = sigs.get(key);
-    const w = shareOf(c, n);
-    if (s) { s.cnt += w; s.heads++; } else sigs.set(key, { cnt: w, heads: 1, req, nl });
+    const w = shareOf(c, n), ux = worthOf(c, n) - 1;     // ux: the entry's extra pool units (see extraUnits)
+    if (s) { s.cnt += w; s.heads++; s.ux += ux; } else sigs.set(key, { cnt: w, heads: 1, ux, req, nl });
   }
+  const U0 = extraUnits(c, entries);   // extra units of everyone entering, for the cohort split
   // Field entries the import doesn't assign (picks not revealed yet, or no import at all) die at the
   // placeholder rate — a fixed amount, blind to results, hypotheticals and live odds.
   legs.forEach((leg, li) => {
@@ -1164,7 +1170,7 @@ function scenarioEV(c, legs, hyp, entries, Fin0, Min0, pot, out) {
   }
   const bit = new Map(en.map((e, i) => [e.k, i]));
   const sigList = [];
-  for (const { cnt, heads, req, nl } of sigs.values()) {
+  for (const { cnt, heads, ux, req, nl } of sigs.values()) {
     let mask = 0, want = 0, fold = 1, ok = true;
     for (const r of req) {
       const b = bit.get(r.k);
@@ -1175,7 +1181,7 @@ function scenarioEV(c, legs, hyp, entries, Fin0, Min0, pot, out) {
         mask |= m; if (r.home) want |= m;
       }
     }
-    if (ok && fold > 0) sigList.push({ mask, want, val: cnt * fold, heads: heads * fold, nl });
+    if (ok && fold > 0) sigList.push({ mask, want, val: cnt * fold, heads: heads * fold, ux: ux * fold, nl });
   }
 
   let ev = 0;
@@ -1191,19 +1197,19 @@ function scenarioEV(c, legs, hyp, entries, Fin0, Min0, pot, out) {
     if (i === en.length) {
       let F = Fin0;
       for (let li = 0; li < nL; li++) F *= legSurv(cur[li]);
-      let M = 0, Mh = 0;          // M = our owned share of the alive entries; Mh = alive heads we hold
+      let M = 0, Mh = 0, U = 0;   // M = our owned share of the alive entries; Mh = alive heads we hold; U = their extra pool units
       for (const s of sigList) if ((winMask & s.mask) === s.want) {
         let f = 1;                  // neutral (field-distributed) survival of the entry's missing picks
         for (let li = 0; li < nL; li++) {
           const x = s.nl[li]; if (!x.miss) continue;
           f *= x.have ? neutralSurv(x, cur[li]) : Math.pow(PLACEHOLDER_WIN, x.miss);
         }
-        M += s.val * f; Mh += s.heads * f;
+        M += s.val * f; Mh += s.heads * f; U += s.ux * f;
       }
       let v = 0;
-      if (M > 1e-9) v = pr * pot * M / Math.max(F, Mh);
+      if (M > 1e-9) v = pr * pot * M / (Math.max(F, Mh) + U);
       // whole field dies with us on the same slate: cohort split among everyone entering
-      else if (F < 0.5 && Min0 > 0) v = pr * pot * Min0 / Math.max(Fin0, 1);
+      else if (F < 0.5 && Min0 > 0) v = pr * pot * Min0 / (Math.max(Fin0, 1) + U0);
       if (v > 0) {
         ev += v;
         for (let j = 0; j < nEn; j++) condAcc[j][(winMask >> j) & 1] += v;
@@ -1332,7 +1338,7 @@ function contestWeekEV(c, w, hyp, opts) {
     F = Math.max(F, Mn);
 
     if (F < 0.5 && Fin >= 0.5) {
-      cohortEV = pot * (namesWeight(c, MinNames) / Math.max(Fin, 1));
+      cohortEV = pot * (namesWeight(c, MinNames) / (Math.max(Fin, 1) + extraUnits(c, MinNames)));
       cohortLeg = leg.id;
       break;
     }
@@ -1362,13 +1368,14 @@ function contestWeekEV(c, w, hyp, opts) {
 
   const byTeam = {};
   for (const r of rows) byTeam[r.team] = r;
-  const evNow = cohortEV != null ? cohortEV : (M > 0 ? pot * M / Math.max(F, Mn) : 0);
+  const Uin0 = extraUnits(c, entering), U = extraUnits(c, aliveNames);   // our extra pool units: entering / alive now
+  const evNow = cohortEV != null ? cohortEV : (M > 0 ? pot * M / (Math.max(F, Mn) + U) : 0);
   const scen = {};
   const evExp = cohortEV != null ? cohortEV : opts && opts.noScen ? null : scenarioEV(c, legs, hyp, entering, FinX, Min0, pot, scen);
   return {
     cond: scen.cond || null,
     contest: c, legs, pot, src: fld.src, exact: fld.exact && !missingField.length,
-    Fin0, FinX, Min0, Min0N, F, M, Mn, eF, eM, evNow, evExp, cohortLeg, rows, byTeam, missingField,
+    Fin0, FinX, Min0, Min0N, Uin0, U, F, M, Mn, eF, eM, evNow, evExp, cohortLeg, rows, byTeam, missingField,
     eNeut, noNames: !names.length
   };
 }
@@ -1846,7 +1853,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1796576214121";
+const BUILD_ID = "1796576704541";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2419,8 +2426,8 @@ function renderContestView(c, b) {
           ${line("var(--bad)", `${fmtN(wt.fieldElim)} eliminated · ${fPct(wt.fieldElim)}`)}`}</div>`;
       })()}
       ${(() => {
-        const shareNow = b.F > 0 ? 100 * b.M / Math.max(b.F, b.Mn) : 0;
-        const shareIn = b.Fin0 > 0 ? 100 * b.Min0 / Math.max(b.Fin0, b.Min0N) : 0;
+        const shareNow = b.F > 0 ? 100 * b.M / (Math.max(b.F, b.Mn) + (b.U || 0)) : 0;
+        const shareIn = b.Fin0 > 0 ? 100 * b.Min0 / (Math.max(b.Fin0, b.Min0N) + (b.Uin0 || 0)) : 0;
         const d = shareNow - shareIn;
         const dCol = d >= 0.005 ? "var(--money)" : d <= -0.005 ? "var(--bad)" : "var(--ink-3)";
         return `<div class="stat"><span class="k">Our share</span>
