@@ -247,6 +247,7 @@
     .cev .v { font-size: 27px; }
     .chead { gap: 16px; }
   }
+  .projpick { opacity: .72; font-style: italic; } .projpick sup { font-size: .6em; opacity: .8; margin-left: 1px; }
   .stW { color: var(--money); font-weight: 600; font-size: 12px; }
   .stL { color: var(--bad); font-weight: 600; font-size: 12px; }
   .stP { color: var(--ink-3); font-size: 12px; }
@@ -874,18 +875,30 @@ function legUnits(c, leg, fd) {
   for (const t in fd.own) if (own[t] == null) own[t] = (Number(fd.own[t]) || 0) * r;   // unrevealed teams: the import's count at the remainder's mean value (0 stays 0)
   return { own, alive, heads, pp, r };
 }
+/** True when the pool's column for the leg lists at least one entry on t (a revealed pick). */
+function legPickedIn(c, leg, t) {
+  const col = pool[c] && pool[c].legs[leg.id];
+  if (!col) return false;
+  for (let i = 0; i < col.length; i++) if (col[i] != null && pickTeams(col[i]).includes(t)) return true;
+  return false;
+}
 /** units = true: shares of the field's VALUE (legUnits) instead of its heads — the EV engine's view of a weighted field. */
 function legPairs(fd, leg, c, units) {
   if (!fd || !(fd.alive > 0)) return { s: {}, a: {} };
   const W = c ? WORTH[c] : undefined, slot = units ? "PU" : "P";
+  // keyed on the field record, the worth table AND the pool column: the pool loads after the state (poolrev), and a
+  // record built before it would otherwise serve the independence fit for the rest of the session (Dec 20 2026)
+  const colK = c && pool[c] && pool[c].legs ? pool[c].legs[leg.id] : undefined;
   const hit = _pairCache.get(fd);
-  if (hit && hit.leg === leg && hit.W === W && hit[slot]) return hit[slot];
+  if (hit && hit.leg === leg && hit.W === W && hit.col === colK && hit[slot]) return hit[slot];
   const U = units ? legUnits(c, leg, fd) : null;
   const own = U ? U.own : fd.own, alive = U ? U.alive : fd.alive;
   const s = {}, a = {};
   for (const t in own) s[t] = (own[t] || 0) / alive;
   let pp = null;
-  if (leg.picks > 1 && c && fd.src === "entries" && pool[c] && pool[c].legs[leg.id]) {
+  // fd.proj = { entry: "GB+TB" }: the pool column carries PROJECTED pairs by entry (Cade's by-name combos, Splash 1K
+  // W15, Dec 19 2026) beside the revealed picks — exact pairs for the engine, still not official (src stays "projected")
+  if (leg.picks > 1 && c && (fd.src === "entries" || (fd.proj && typeof fd.proj === "object")) && pool[c] && pool[c].legs[leg.id]) {
     let m = {}, n = 0;
     if (U) { m = U.pp; n = Object.keys(m).length; }
     else {
@@ -906,6 +919,25 @@ function legPairs(fd, leg, c, units) {
       }
     }
   }
+  /* A PROJECTED PAIR TABLE (fd.pairs = {"GB|TB": entries, ...}, e.g. Cade's Nash-rebalanced combo counts, Splash 1K W15,
+   * Dec 19 2026) is used like an import's pairs: the kill correlation is the projection's, not the independence fit.
+   * In value units a pair is weighted like its entries — a revealed team's known value ratio, else the remainder's mean. */
+  if (leg.picks > 1 && !pp && fd.pairs && typeof fd.pairs === "object") {
+    const q = {};
+    if (U) for (const t in fd.own) q[t] = fd.own[t] > 0 && U.own[t] != null ? U.own[t] / fd.own[t] : U.r;
+    const m = new Float64Array(32 * 32);
+    let any = false;
+    for (const k in fd.pairs) {
+      const [x, y] = k.split("|"), i = POOL_IDX[x], j = POOL_IDX[y], n = Number(fd.pairs[k]);
+      if (i == null || j == null || !(n > 0)) continue;
+      const w = U ? Math.max(q[x] != null && pool[c] && legPickedIn(c, leg, x) ? q[x] : 0, q[y] != null && pool[c] && legPickedIn(c, leg, y) ? q[y] : 0) || U.r : 1;
+      m[i * 32 + j] = m[j * 32 + i] = n * w / alive; any = true;
+    }
+    if (any) {
+      pp = m;
+      for (const t in s) { const i = POOL_IDX[t]; if (i == null) continue; let r = 0; for (let j = 0; j < 32; j++) r += m[i * 32 + j]; s[t] = r; }   // shares follow the pairs
+    }
+  }
   if (leg.picks > 1) {
     const opp = {};
     for (const g of leg.games) { opp[g.home] = g.away; opp[g.away] = g.home; }
@@ -924,7 +956,7 @@ function legPairs(fd, leg, c, units) {
     }
   }
   const P = { s, a, ppm: pp, units: !!U };
-  const rec = hit && hit.leg === leg && hit.W === W ? hit : { leg, W };
+  const rec = hit && hit.leg === leg && hit.W === W && hit.col === colK ? hit : { leg, W, col: colK };
   rec[slot] = P; _pairCache.set(fd, rec);
   return P;
 }
@@ -2012,7 +2044,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797739476998";
+const BUILD_ID = "1797745426201";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2804,7 +2836,11 @@ function comboTableHtml(c, b) {
   }
   // the field's pairs
   const P = pool[c];
-  const exact = !!(P && P.names.length && legs.every(l => (P.legs[l.id] || []).some(x => x != null)));
+  const fd1 = legs.length === 1 ? state.field[c][legs[0].id] : null;
+  const projPairs = !!(fd1 && fd1.alive > 0 && fd1.pairs && legs[0].picks > 1);
+  const poolRows = P && legs.length === 1 ? (P.legs[legs[0].id] || []).filter(x => x != null && pickTeams(x).length >= legs[0].picks).length : 0;
+  // a projected pair table stands in for the import until the pool lists every entry's full pair
+  const exact = !!(P && P.names.length && legs.every(l => (P.legs[l.id] || []).some(x => x != null))) && !(projPairs && poolRows < Number(fd1.alive));
   const field = new Map();
   let fieldN = 0, haveField = false;
   if (exact) {
@@ -2822,11 +2858,15 @@ function comboTableHtml(c, b) {
       const PP = legPairs(fd, leg);
       const opp = {};
       for (const g of leg.games) { opp[g.home] = g.away; opp[g.away] = g.home; }
+      if (PP.ppm) {   // the projected pair table itself
+        for (const k in fd.pairs) { const [x, y] = k.split("|").sort(); const v = pairOf(PP, x, y) * fd.alive; if (v > 0.05 && NAMES[x] && NAMES[y]) field.set(x + "+" + y, v); }
+      } else {
       const ts = Object.keys(PP.a).filter(t => PP.a[t] > 0 && NAMES[t]).sort();
       for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) {
         if (opp[ts[i]] === ts[j]) continue;
         const v = PP.a[ts[i]] * PP.a[ts[j]] * fd.alive;
         if (v >= 0.5) field.set(ts[i] + "+" + ts[j], v);
+      }
       }
       fieldN = Number(fd.alive); haveField = true;
     }
@@ -2887,7 +2927,7 @@ function comboTableHtml(c, b) {
     const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">pending</span>`;
     return `<tr class="${r.lost ? "lost" : r.live ? "livegame" : ""}${r.oN ? " mineRow" : ""}">
       <td style="white-space:nowrap">${r.cells}</td>
-      <td class="num">${haveField && (!r.missing || partial) ? (exact ? fmtN(r.f) : fmtN(Math.round(r.f))) : "—"}</td>
+      <td class="num">${haveField && (!r.missing || partial || exact) ? (exact ? fmtN(r.f) : projPairs ? (Math.round(r.f * 10) / 10).toString() : fmtN(Math.round(r.f))) : "—"}</td>
       <td class="num s mh">${r.fPct == null ? "—" : r.fPct.toFixed(1) + "%"}</td>
       <td class="num gold" title="${esc(r.names.join(", "))}">${r.oN ? fmtHeads(r.oN, r.oW) : ""}</td>
       <td class="num s mh">${r.oN ? r.oPct.toFixed(1) + "%" : ""}</td>
@@ -2896,7 +2936,9 @@ function comboTableHtml(c, b) {
       <td class="num">${status}</td></tr>`;
   }).join("");
   const srcNote = !haveField ? "No field data for this leg yet."
+    : projPairs && !exact ? `<b>Projected pairs</b> — ${esc(fd1.pairsSrc || "a combo projection")}${poolRows < Number(fd1.alive) && P && (P.legs[legs[0].id] || []).some(x => x != null) ? ` · ${fmtN((P.legs[legs[0].id] || []).filter(x => x != null && pickTeams(x).length).length)} of ${fmtN(fd1.alive)} entries have a pick revealed so far; every real pair appears with the full selections import` : ""}.`
     : partial ? `<b>Revealed so far:</b> ${fmtN(fieldN)} of ${fmtN(fieldTot)} entries (an early game's pickers); their second pick is priced off the projection, and every pair appears with the full selections import.`
+    : exact && fd1 && fd1.proj && Object.keys(fd1.proj).length ? `<b>Pairs by entry</b> — ${fmtN(Object.keys(fd1.proj).length)} of ${fmtN(fieldN)} entries carry a projected pick (${esc(fd1.projSrc || "projection")}); the rest are revealed. Revealed picks replace projections as games kick off.`
     : exact ? `Exact: every pair from the ${fmtN(fieldN)}-entry selections import.`
     : `<b>Estimated</b> from each team's share (the projection has no pairs — exact pairs appear once the entry-level selections are imported).`;
   return `<div class="hint" style="margin-top:14px"><b>Combos</b> — every pick pair in the contest, most selected first. Both teams must win for an entry to advance, so
@@ -2937,13 +2979,14 @@ function aliveEntriesHtml(c, b) {
     const cells = legs.map((leg, li) => {
       const ps = r.picks[li];
       if (!ps.length) return `<td class="s2" style="white-space:nowrap">—</td>`;
-      return `<td style="white-space:nowrap">${ps.map(t => { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : null; const cls = w ? (w === t ? "stW" : "stL") : ""; return `<span class="${cls}">${logo(t)} ${t}</span>`; }).join(" + ")}</td>`;
+      const fdL = state.field[c][leg.id], pj = fdL && fdL.proj && fdL.proj[r.name] ? String(fdL.proj[r.name]).split("+") : [];
+      return `<td style="white-space:nowrap">${ps.map(t => { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : null; const cls = w ? (w === t ? "stW" : "stL") : ""; const isP = pj.includes(t); return `<span class="${cls}${isP ? " projpick" : ""}"${isP ? ` title="projected — ${esc(fdL.projSrc || "a projection")}"` : ""}>${logo(t)} ${t}${isP ? "<sup>p</sup>" : ""}</span>`; }).join(" + ")}</td>`;
     }).join("");
     const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">${r.revealed ? "pending" : "not revealed"}</span>`;
     return `<tr class="${r.mine ? "mineRow" : ""}${r.lost ? " dead" : ""}"><td class="num s2">${i + 1}</td><td style="white-space:nowrap">${esc(r.name)}${r.mine ? ' <span class="s2">(ours)</span>' : ""}</td><td class="num"${r.x == null ? ' style="color:var(--ink-3)"' : ""}>${r.x == null ? "—" : r.x.toFixed(2) + "×"}</td>${cells}<td>${status}</td></tr>`;
   }).join("");
   const src = W ? (((state.worth[c] || {})._field || {}).src || ((state.worth[c] || {})._base || {}).src || "") : "";
-  const html = `<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.</div>
+  const html = `<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.${legs.some(l => state.field[c][l.id] && state.field[c][l.id].proj && Object.keys(state.field[c][l.id].proj).length) ? ` A pick marked <sup>p</sup> is <b>projected</b>, not revealed (${esc((legs.map(l => state.field[c][l.id] && state.field[c][l.id].projSrc).find(Boolean)) || "projection")}).` : ""}</div>
     <div style="overflow:auto"><table class="games"><thead><tr><th class="num">#</th><th>Entry</th><th class="num">Worth</th>${legTh}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`;
   return { html, n: list.length, nMine: list.filter(r => r.mine).length };
 }
