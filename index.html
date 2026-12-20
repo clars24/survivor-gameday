@@ -305,7 +305,7 @@
       <h2>This week — what each result is worth</h2>
       <div class="sub">Expected $ swing per contest if the team wins vs loses, priced across every scenario of
         the other pending games · results and Win % update automatically from the live feed
-        (market line moved by the in-game swing, else the model)</div>
+        (Kalshi's game market, in play too; else ESPN's line moved by the in-game swing; else the model)</div>
       <div style="overflow-x:auto"><table class="games even" id="rootTable"><thead id="rootHead"></thead><tbody id="rootBody"></tbody></table></div>
     </div>
   </div>
@@ -360,11 +360,14 @@ function modelWinP(team, g) {
   const margin = (RATINGS[team] - RATINGS[opp]) + (home ? hfa : -hfa);
   return normCdf(margin / MARGIN_SD);
 }
-/* Effective win prob precedence: LIVE in-game probability (a typed pregame number is stale once the
- * game kicks off) > typed override > pregame market line > ratings model.
+/* Effective win prob precedence: LIVE in-game probability (Kalshi's in-play mid when fresh, else ESPN's
+ * model moved from the pregame anchor; a typed pregame number is stale once the game kicks off)
+ * > typed override > Kalshi's pregame mid > ESPN's posted line > ratings model.
  * DAY_MODE recomputes the week "as of Sunday morning": this week's results and in-game probabilities
  * are ignored, so the start-of-day rooting list is reproducible any time. */
-let live = { games: {} };   // live.games[gameKey] = { state, detail, as, hs, id, wp (home, in-game), wp0 (home, ESPN's opener), mkt (home, pregame) }
+let live = { games: {} };   // live.games[gameKey] = { state, detail, as, hs, id, wp (home, in-game), wp0 (home, ESPN's opener), mkt (home, ESPN pregame),
+                            //   ks (home, Kalshi mid, in play too), ksAt (its time), ks0 (home, Kalshi's last pregame mid: the in-game anchor) }
+const KS_FRESH = 10 * 60000;   // an in-play Kalshi mid older than this (proxy down, market closed) is not the live price
 let DAY_MODE = false;
 /* DAY_FROM (ET date "YYYY-MM-DD"): when set, the DAY_MODE replay keeps the results of this week's games
  * played BEFORE that day and freezes only the rest — "start of today" instead of "start of week". Set for a
@@ -381,6 +384,12 @@ function dayFrozen(g) {
 function winP(team, g) {
   const k = gameKey(g);
   const lv = live.games[k];
+  if (!dayFrozen(g) && lv && lv.state === "in" && lv.ks != null && !isNaN(lv.ks) && Date.now() - (lv.ksAt || 0) < KS_FRESH) {
+    // Kalshi's game market trades through the game: its mid IS the live win probability (Corey, Dec 19 2026:
+    // Kalshi over ESPN wherever it is listed)
+    const p = Math.max(0.01, Math.min(0.99, Number(lv.ks)));
+    return team === g.home ? p : 1 - p;
+  }
   if (!dayFrozen(g) && lv && lv.state === "in" && lv.wp != null && !isNaN(lv.wp)) {
     const wp = Math.max(0.01, Math.min(0.99, Number(lv.wp)));
     let p = wp;
@@ -388,9 +397,10 @@ function winP(team, g) {
     // only the in-game MOVEMENT from its own opener (a log-odds shift). At kickoff this
     // equals the market line exactly — no source-switch jolt — and a blowout still prices
     // to ~0/100%. Without a market line (or opener), fall back to ESPN's raw number.
-    if (lv.mkt != null && !isNaN(lv.mkt) && lv.wp0 != null && !isNaN(lv.wp0)) {
+    const anchor = lv.ks0 != null && !isNaN(lv.ks0) ? lv.ks0 : lv.mkt;   // Kalshi's pregame mid anchors when it was seen
+    if (anchor != null && !isNaN(anchor) && lv.wp0 != null && !isNaN(lv.wp0)) {
       const lg = x => Math.log(x / (1 - x));
-      const mkt = Math.max(0.01, Math.min(0.99, Number(lv.mkt)));
+      const mkt = Math.max(0.01, Math.min(0.99, Number(anchor)));
       const wp0 = Math.max(0.01, Math.min(0.99, Number(lv.wp0)));
       p = 1 / (1 + Math.exp(-(lg(mkt) + lg(wp) - lg(wp0))));
     }
@@ -398,6 +408,10 @@ function winP(team, g) {
   }
   const t = state.winp && state.winp[k];
   if (t != null && !isNaN(t)) { const pHome = Math.max(0.001, Math.min(0.999, t / 100)); return team === g.home ? pHome : 1 - pHome; }
+  if (lv && lv.ks != null && !isNaN(lv.ks)) {   // pregame: Kalshi's mid, the two sides normalised to 100
+    const p = Math.max(0.01, Math.min(0.99, Number(lv.ks)));
+    return team === g.home ? p : 1 - p;
+  }
   if (lv && lv.mkt != null && !isNaN(lv.mkt)) {
     const p = Math.max(0.01, Math.min(0.99, Number(lv.mkt)));
     return team === g.home ? p : 1 - p;
@@ -1542,6 +1556,7 @@ async function livePoll(force) {
   if (livePollFails >= 3 && Date.now() - livePollLast < 300000) return;   // back off to 5 min after repeated failures
   livePollLast = Date.now();
   const w = livePollWeek = week;   // the week this poll is for — render re-polls if it moves on
+  const ksDone = kalshiPoll(w);     // alongside ESPN; never throws
   try {
     const data = await fetch("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?limit=100&dates=2026&seasontype=2&week=" + w)
       .then(r => r.json());
@@ -1566,7 +1581,7 @@ async function livePoll(force) {
       const lv = live.games[k] = {
         state: st.state, detail: st.shortDetail || "",
         as: Number((flip ? home : away).score), hs: Number((flip ? away : home).score), id: ev.id,
-        wp: prev.wp, mkt: prev.mkt, flip,
+        wp: prev.wp, mkt: prev.mkt, ks: prev.ks, ksAt: prev.ksAt, ks0: prev.ks0, flip,
         date: ev.date ? new Date(ev.date).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) : null
       };
       const odds = comp.odds && comp.odds[0];   // ESPN keeps the pregame line on the feed all day
@@ -1597,6 +1612,7 @@ async function livePoll(force) {
         }
       } catch (e) {}
     }
+    await ksDone;
     if (changed) queueSave();
     livePollDoneWeek = w;        // a full poll for this week has landed — first paint may proceed
     if (w === week) saveMkt();   // never cache one week's lines under another's key
@@ -1604,6 +1620,60 @@ async function livePoll(force) {
     const holdingFirstPaint = typeof glue !== "undefined" && glue.onFirstData;   // don't paint stale state under a pending live pull
     if (!holdingFirstPaint && !(document.hasFocus() && el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) render();
   } catch (e) { livePollFails++; }
+}
+/* ============================== KALSHI GAME MARKETS ==============================
+ * Each game is one Kalshi event (series KXNFLGAME, ticker date + AWAY + HOME, ET date) with a "team wins" market
+ * per side; the home mid over the sum of both mids is the win probability (vig out). They trade through the
+ * game, so the same number is the live price in play. Kalshi's API refuses browser requests, so the page reads
+ * it through a Cloudflare Worker (tools/kalshi_proxy.worker.js): the first proxy in the list that answers this
+ * origin is kept. The EV Board's proxy answers the board and localhost; the gameday copy answers the public site. */
+const KALSHI_PROXIES = ["https://kalshi-proxy.survivor-c36ad.workers.dev"];
+const KS_MON = { JAN: "01", FEB: "02", MAR: "03", APR: "04", MAY: "05", JUN: "06", JUL: "07", AUG: "08", SEP: "09", OCT: "10", NOV: "11", DEC: "12" };
+const ksTeam = c => NAMES[c] ? c : c === "JAC" && NAMES.JAX ? "JAX" : c === "LA" ? "LAR" : c === "WSH" ? "WAS" : null;
+let ksProxy = null, ksFails = 0, ksLast = 0, ksAtLast = 0;
+async function kalshiPoll(w) {
+  try {
+    if (ksFails >= 3 && Date.now() - ksLast < 300000) return false;   // back off to 5 min after repeated failures
+    ksLast = Date.now();
+    let ms = null;
+    for (const base of ksProxy ? [ksProxy] : KALSHI_PROXIES) {
+      try {
+        const got = [];
+        for (let cursor = "", i = 0; i < 10; i++) {
+          const r = await fetch(`${base}/trade-api/v2/markets?series_ticker=KXNFLGAME&status=open&limit=200${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`);
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          const d = await r.json();
+          got.push(...(d.markets || [])); cursor = d.cursor || "";
+          if (!cursor) break;
+        }
+        ms = got; ksProxy = base; break;
+      } catch (e) {}
+    }
+    if (!ms) { ksFails++; return false; }
+    ksFails = 0;
+    const now = Date.now(), byEv = {};
+    for (const m of ms) (byEv[m.event_ticker] = byEv[m.event_ticker] || []).push(m);
+    const mid = m => { const b = Number(m.yes_bid_dollars), a = Number(m.yes_ask_dollars); if (b > 0 && a > 0 && a >= b) return (a + b) / 2; const l = Number(m.last_price_dollars); return l > 0 ? l : null; };
+    let changed = false;
+    for (const [ev, mk] of Object.entries(byEv)) {
+      if (mk.length !== 2) continue;
+      const side = mk.map(m => ({ t: ksTeam(String(m.ticker).split("-").pop()), p: mid(m) }));
+      if (!side[0].t || !side[1].t || side[0].p == null || side[1].p == null || side[0].p + side[1].p <= 0) continue;
+      const g = SCHEDULE.find(x => x.week === w && ((x.home === side[0].t && x.away === side[1].t) || (x.home === side[1].t && x.away === side[0].t)));
+      if (!g) continue;
+      const dm = (ev.split("-")[1] || "").match(/^(\d\d)([A-Z]{3})(\d\d)/);
+      const date = dm && KS_MON[dm[2]] ? `20${dm[1]}-${KS_MON[dm[2]]}-${dm[3]}` : null;
+      const k = gameKey(g), lv = live.games[k] = live.games[k] || {};
+      if (date && lv.date && lv.date !== date) continue;   // the same pair in another week
+      const h = side.find(s => s.t === g.home), a = side.find(s => s.t !== g.home);
+      const p = h.p / (h.p + a.p);
+      if (lv.ks !== p) changed = true;
+      lv.ks = p; lv.ksAt = now;
+      if (lv.state !== "in" && lv.state !== "post") lv.ks0 = p;
+    }
+    if (changed) ksAtLast = now;
+    return changed;
+  } catch (e) { ksFails++; return false; }
 }
 /** Small score/clock tag for a team row. */
 function liveTag(g, t) {
@@ -1933,7 +2003,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797738020988";
+const BUILD_ID = "1797738577078";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -1998,14 +2068,22 @@ function restoreMkt() {
       const lv = live.games[k] = live.games[k] || {};
       if (lv.mkt == null && !isNaN(Number(c.m[k]))) lv.mkt = Number(c.m[k]);
     }
+    if (c && c.w === week && c.ks) for (const k in c.ks) {
+      const lv = live.games[k] = live.games[k] || {}, v = c.ks[k];
+      if (lv.ks == null && v && !isNaN(Number(v[0]))) { lv.ks = Number(v[0]); lv.ksAt = Number(v[1]) || 0; if (!isNaN(Number(v[2]))) lv.ks0 = Number(v[2]); }
+    }
   } catch (e) {}
 }
 function saveMkt() {
   try {
     const m = {};
-    for (const k in live.games) if (live.games[k].mkt != null) m[k] = live.games[k].mkt;
-    if (!Object.keys(m).length) return;
-    const payload = JSON.stringify({ w: week, m });
+    const ks = {};
+    for (const k in live.games) {
+      if (live.games[k].mkt != null) m[k] = live.games[k].mkt;
+      if (live.games[k].ks != null) ks[k] = [live.games[k].ks, live.games[k].ksAt || 0, live.games[k].ks0 != null ? live.games[k].ks0 : null];
+    }
+    if (!Object.keys(m).length && !Object.keys(ks).length) return;
+    const payload = JSON.stringify({ w: week, m, ks });
     localStorage.setItem("gamedayMkt", payload);
     // ESPN drops the line from its feed at kickoff, so a device joining mid-game has no
     // anchor of its own — the shared copy keeps every viewer priced identically
