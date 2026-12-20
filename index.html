@@ -1627,7 +1627,7 @@ async function livePoll(force) {
  * game, so the same number is the live price in play. Kalshi's API refuses browser requests, so the page reads
  * it through a Cloudflare Worker (tools/kalshi_proxy.worker.js): the first proxy in the list that answers this
  * origin is kept. The EV Board's proxy answers the board and localhost; the gameday copy answers the public site. */
-const KALSHI_PROXIES = ["https://kalshi-proxy.survivor-c36ad.workers.dev"];
+const KALSHI_PROXIES = ["https://gameday-kalshi-proxy.clslamz.workers.dev", "https://kalshi-proxy.survivor-c36ad.workers.dev"];
 const KS_MON = { JAN: "01", FEB: "02", MAR: "03", APR: "04", MAY: "05", JUN: "06", JUL: "07", AUG: "08", SEP: "09", OCT: "10", NOV: "11", DEC: "12" };
 const ksTeam = c => NAMES[c] ? c : c === "JAC" && NAMES.JAX ? "JAX" : c === "LA" ? "LAR" : c === "WSH" ? "WAS" : null;
 let ksProxy = null, ksFails = 0, ksLast = 0, ksAtLast = 0;
@@ -2003,7 +2003,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797738577078";
+const BUILD_ID = "1797738777924";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
