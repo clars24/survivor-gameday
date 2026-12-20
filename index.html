@@ -72,10 +72,10 @@
    * (the gold border only colours the Current row), the label and every chip have one fixed width, and the $ sits at
    * the chip's right edge — so rank, logo, team and amount line up down the rows */
   .root5 { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow-x: auto;
-    scrollbar-width: none; margin: 0 0 4px; padding: 7px 12px; border: 1px solid transparent; border-radius: 12px; }
+    scrollbar-width: none; margin: 0 0 2px; padding: 5px 10px; border: 1px solid transparent; border-radius: 12px; }
   .root5::-webkit-scrollbar { display: none; }
   .r5chip { flex: 0 0 auto; box-sizing: border-box; }   /* natural width; alignTop5() widens each rank column to its widest chip */
-  .r5label { flex: 0 0 118px; line-height: 1.12; }
+  .r5label { flex: 0 0 auto; white-space: nowrap; line-height: 1.12; }   /* alignTop5() sets one width for all labels */
   .r5chip .r5v { margin-left: auto; }
   .r5label { font-family: "Barlow Condensed", "Arial Narrow", sans-serif; text-transform: uppercase;
     letter-spacing: .05em; color: var(--ink-3); font-weight: 600; font-size: 15px; }
@@ -2212,7 +2212,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797795623382";
+const BUILD_ID = "1797795807341";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2518,6 +2518,10 @@ function top5List(R, contest, only) {
  *  is as wide as its widest chip across the rows — every other chip in the column stretches to it, its $ on the right. */
 function alignTop5(root) {
   if (!root) return;
+  const labels = [...root.querySelectorAll(".root5 .r5label")];
+  let lw = 0;
+  for (const l of labels) { l.style.width = ""; lw = Math.max(lw, l.getBoundingClientRect().width); }
+  for (const l of labels) l.style.width = Math.ceil(lw) + "px";   // the label column is as wide as its widest label
   const rows = [...root.querySelectorAll(".root5")].filter(r => r.querySelector(".r5chip"));
   if (rows.length < 2) return;
   const cols = [];
