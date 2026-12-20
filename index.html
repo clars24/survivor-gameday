@@ -1933,7 +1933,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797737222238";
+const BUILD_ID = "1797737733315";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2572,6 +2572,7 @@ function renderContestView(c, b) {
         </tr>`;
       })()}</tbody></table></div>
       ${comboTableHtml(c, b)}
+      ${(() => { const al = aliveEntriesHtml(c, b); return al ? `<details data-id="alive-${c}" class="ourpicks" open><summary>Alive entries — ${al.n}${al.nMine ? ` · ${al.nMine} ours` : ""}</summary>${al.html}</details>` : ""; })()}
       <details data-id="picks-${c}" class="ourpicks"><summary>Our picks — ${fmtHeads(b.Min0N, b.Min0)} entries</summary>${combosHtml(c, b)}${pickEditorHtml(c, b)}</details>
       <details data-id="setup-${c}" class="setwrap"><summary>Setup &amp; import</summary>${setupHtml(c)}</details>`}
   </div>`;
@@ -2731,6 +2732,25 @@ function comboTableHtml(c, b) {
       fieldN = Number(fd.alive); haveField = true;
     }
   }
+  /** Survival of a field entry's unrevealed pick on the ×2 leg: Σ share × P(win) over the leg's other teams (the import's
+   *  per-team shares, the known picks' games excluded; a settled game counts 1 or 0). Null without a field for the leg. */
+  const fieldNeut = known => {
+    const leg = legs.find(l => l.picks > 1 && known.filter(t => teamLeg[t] === l).length < l.picks) || legs.find(l => l.picks > 1);
+    const fd = leg && state.field[c][leg.id];
+    if (!fd || !(fd.alive > 0)) return null;
+    const ex = new Set();
+    for (const t of known) { const g = gameOfTeam(leg, t); if (g) { ex.add(g.home); ex.add(g.away); } }
+    let m = 0, s = 0;
+    for (const g of leg.games) {
+      if (ex.has(g.home)) continue;
+      const w = winnerOf(g, null);
+      for (const t of [g.away, g.home]) { const sh = Number(fd.own[t]) || 0; if (!(sh > 0)) continue; m += sh; s += sh * (w ? (w === t ? 1 : 0) : winP(t, g)); }
+    }
+    return m > 0 ? s / m : null;
+  };
+  // a partial reveal (an early game's pickers in the pool, the rest still a projection): shares are of the whole field
+  const fieldTot = exact ? Math.max(fieldN, Number((state.field[c][legs[0].id] || {}).alive) || 0) : fieldN;
+  const partial = exact && fieldN < fieldTot;
   const keys = new Set([...field.keys(), ...ours.keys()]);
   const rows = [];
   for (const k of keys) {
@@ -2746,11 +2766,16 @@ function comboTableHtml(c, b) {
       const cls = w ? (w === t ? "stW" : "stL") : "";
       return `<span class="${cls}" style="white-space:nowrap">${logo(t)} <b>${t}</b> <span class="s2">${Math.round(p * 100)}%</span></span>`;
     });
-    if (missing) { const pn = b.eNeut ? b.eNeut[0] : PLACEHOLDER_WIN; adv *= pn; pending = true;
-      cells.push(`<span class="s2" style="white-space:nowrap" title="pick not entered yet: survives at the field's own rate">neutral ${Math.round(pn * 100)}%</span>`); }
+    if (missing) {
+      /* A FIELD entry's hidden second pick (Corey, Dec 19 2026: "it should be whatever weighted based on projections", not the
+       * 78% our-entries rate): the projected shares of every other team in the leg, weighted by win probability, the known
+       * pick's own game excluded. Our own pick-less rows keep eNeut (the neutral-pool rule for our entries). */
+      const fp = field.get(k) ? fieldNeut(picks) : null;
+      const pn = fp != null ? fp : b.eNeut ? b.eNeut[0] : PLACEHOLDER_WIN; adv *= pn; pending = true;
+      cells.push(`<span class="s2" style="white-space:nowrap" title="${fp != null ? "second pick not revealed yet: the projected field's other teams, weighted by win probability" : "pick not entered yet: survives at the field's own rate"}">${fp != null ? "projected" : "neutral"} ${Math.round(pn * 100)}%</span>`); }
     const o = ours.get(k), f = field.get(k) || 0;
     rows.push({ k, picks, missing, cells: cells.join(" <span class='s2'>+</span> "), adv: lost ? 0 : adv, lost, pending,
-      f, fPct: fieldN > 0 && !missing ? 100 * f / fieldN : null, oN: o ? o.names.length : 0, oW: o ? o.w : 0, names: o ? o.names : [],
+      f, fPct: fieldTot > 0 && (!missing || partial) ? 100 * f / fieldTot : null, oN: o ? o.names.length : 0, oW: o ? o.w : 0, names: o ? o.names : [],
       oPct: b.Min0 && o ? 100 * o.w / b.Min0 : 0,
       live: picks.some(t => teamLeg[t] && isLiveGame(gameOfTeam(teamLeg[t], t))) });
   }
@@ -2763,7 +2788,7 @@ function comboTableHtml(c, b) {
     const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">pending</span>`;
     return `<tr class="${r.lost ? "lost" : r.live ? "livegame" : ""}${r.oN ? " mineRow" : ""}">
       <td style="white-space:nowrap">${r.cells}</td>
-      <td class="num">${haveField && !r.missing ? (exact ? fmtN(r.f) : fmtN(Math.round(r.f))) : "—"}</td>
+      <td class="num">${haveField && (!r.missing || partial) ? (exact ? fmtN(r.f) : fmtN(Math.round(r.f))) : "—"}</td>
       <td class="num s mh">${r.fPct == null ? "—" : r.fPct.toFixed(1) + "%"}</td>
       <td class="num gold" title="${esc(r.names.join(", "))}">${r.oN ? fmtHeads(r.oN, r.oW) : ""}</td>
       <td class="num s mh">${r.oN ? r.oPct.toFixed(1) + "%" : ""}</td>
@@ -2772,6 +2797,7 @@ function comboTableHtml(c, b) {
       <td class="num">${status}</td></tr>`;
   }).join("");
   const srcNote = !haveField ? "No field data for this leg yet."
+    : partial ? `<b>Revealed so far:</b> ${fmtN(fieldN)} of ${fmtN(fieldTot)} entries (an early game's pickers); their second pick is priced off the projection, and every pair appears with the full selections import.`
     : exact ? `Exact: every pair from the ${fmtN(fieldN)}-entry selections import.`
     : `<b>Estimated</b> from each team's share (the projection has no pairs — exact pairs appear once the entry-level selections are imported).`;
   return `<div class="hint" style="margin-top:14px"><b>Combos</b> — every pick pair in the contest, most selected first. Both teams must win for an entry to advance, so
@@ -2782,6 +2808,45 @@ function comboTableHtml(c, b) {
       <tbody>${body || `<tr><td colspan="8" class="empty">no combos yet — load the field and our picks</td></tr>`}</tbody></table></div>
     ${hidden > 0 || comboShowAll ? `<div class="pairrow"><button class="btn" id="comboMore">${comboShowAll ? "Show top " + COMBO_CAP : "Show all " + fmtN(total) + " combos"}</button>
       <span class="s2">${comboShowAll ? fmtN(total) + " combos" : fmtN(shown.length) + " of " + fmtN(total) + " combos shown (top " + COMBO_CAP + " plus ours)"}</span></div>` : ""}`;
+}
+/* ---- Alive entries (Corey, Dec 19 2026: "list all the alive entry names, worth, and current pick in each contest page") ----
+ * Everyone still in the contest entering this week, one row each: the valued list (worth table: ours + the field), the pool's
+ * entries holding a pick on one of the week's legs, and our alive entries from the Portfolio — merged by normEnt. Worth is × the
+ * average alive entry (the sheet's raw x); the pick per leg carries its result; a pick not revealed yet shows "—" (ours come from
+ * the Portfolio when the pool has none). Sorted by worth, ours highlighted. Null when nothing is known about the field's entries. */
+function aliveEntriesHtml(c, b) {
+  const W = WORTH[c], P = pool[c], legs = b.legs, i0 = legIndex(c, legs[0].id);
+  const rows = new Map();
+  const add = name => { const k = normEnt(name); let r = rows.get(k); if (!r) rows.set(k, r = { name, x: null, mine: false, picks: legs.map(() => []) }); return r; };
+  if (W) for (const n in W.m) add(n).x = W.m[n] * W.k;
+  if (P) legs.forEach((leg, li) => { const col = P.legs[leg.id]; if (!col) return; for (let i = 0; i < col.length; i++) { const ps = pickTeams(col[i]); if (ps.length) add(P.names[i]).picks[li] = ps; } });
+  for (const n of (state.names[c] || [])) {
+    if (!myEntryAliveUpTo(c, n, i0, null)) continue;
+    const r = add(n); r.mine = true; r.name = n;
+    legs.forEach((leg, li) => { if (!r.picks[li].length) r.picks[li] = pickTeams((state.mine[c][n] || {})[leg.id]); });
+    if (r.x == null && W && W.norm.has(normEnt(n))) r.x = worthOf(c, n) * W.k;
+  }
+  if (!rows.size) return null;
+  const list = [...rows.values()].map(r => {
+    let lost = false, pending = false, revealed = 0;
+    legs.forEach((leg, li) => { for (const t of r.picks[li]) { revealed++; const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : "TIE"; if (!w) pending = true; else if (w !== t) lost = true; } if (r.picks[li].length < (leg.picks || 1)) pending = true; });
+    return { ...r, lost, pending, revealed };
+  });
+  list.sort((a, b2) => (a.x == null) - (b2.x == null) || (b2.x || 0) - (a.x || 0) || String(a.name).localeCompare(String(b2.name)));
+  const legTh = legs.map(l => `<th>${l.label}${l.picks > 1 ? " ×2" : ""}</th>`).join("");
+  const body = list.map((r, i) => {
+    const cells = legs.map((leg, li) => {
+      const ps = r.picks[li];
+      if (!ps.length) return `<td class="s2" style="white-space:nowrap">—</td>`;
+      return `<td style="white-space:nowrap">${ps.map(t => { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : null; const cls = w ? (w === t ? "stW" : "stL") : ""; return `<span class="${cls}">${logo(t)} ${t}</span>`; }).join(" + ")}</td>`;
+    }).join("");
+    const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">${r.revealed ? "pending" : "not revealed"}</span>`;
+    return `<tr class="${r.mine ? "mineRow" : ""}${r.lost ? " dead" : ""}"><td class="num s2">${i + 1}</td><td style="white-space:nowrap">${esc(r.name)}${r.mine ? ' <span class="s2">(ours)</span>' : ""}</td><td class="num"${r.x == null ? ' style="color:var(--ink-3)"' : ""}>${r.x == null ? "—" : r.x.toFixed(2) + "×"}</td>${cells}<td>${status}</td></tr>`;
+  }).join("");
+  const src = W ? (((state.worth[c] || {})._field || {}).src || ((state.worth[c] || {})._base || {}).src || "") : "";
+  const html = `<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.</div>
+    <div style="overflow:auto"><table class="games"><thead><tr><th class="num">#</th><th>Entry</th><th class="num">Worth</th>${legTh}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  return { html, n: list.length, nMine: list.filter(r => r.mine).length };
 }
 function combosHtml(c, b) {
   const i0 = legIndex(c, b.legs[0].id);
