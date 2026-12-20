@@ -2076,7 +2076,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797746727418";
+const BUILD_ID = "1797746947533";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2222,7 +2222,12 @@ function renderTabs(R) {
   const mk = (key, label, evTxt) =>
     `<button data-tab="${key}" class="${tab === key ? "on" : ""}">${esc(label)}${evTxt ? ` <span class="tev">${evTxt}</span>` : ""}</button>`;
   let html = mk("all", "Gameday");
+  // a contest we entered and are OUT of has no tab (Corey, Dec 20 2026: "hide these tabs" — Splash 100, Grand); its
+  // tile on the Gameday page keeps the record. A contest with no entries loaded yet keeps its tab for setup.
+  const dead = c => (state.names[c] || []).length > 0 && R.base[c] && !(R.base[c].Mn > 0);
+  if (tab !== "all" && dead(tab)) tab = "all";
   for (const c of CONTEST_KEYS) {
+    if (dead(c)) continue;
     const b = R.base[c];
     html += mk(c, CONTESTS[c].short, b && b.M > 0 ? fmtMoneyK(b.evExp) : "");
   }
