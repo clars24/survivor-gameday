@@ -74,7 +74,7 @@
   .root5 { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow-x: auto;
     scrollbar-width: none; margin: 0 0 4px; padding: 7px 12px; border: 1px solid transparent; border-radius: 12px; }
   .root5::-webkit-scrollbar { display: none; }
-  .r5chip { flex: 0 0 184px; box-sizing: border-box; }
+  .r5chip { flex: 0 0 auto; box-sizing: border-box; }   /* natural width; alignTop5() widens each rank column to its widest chip */
   .r5label { flex: 0 0 118px; line-height: 1.12; }
   .r5chip .r5v { margin-left: auto; }
   .r5label { font-family: "Barlow Condensed", "Arial Narrow", sans-serif; text-transform: uppercase;
@@ -2212,7 +2212,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797795388886";
+const BUILD_ID = "1797795623382";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2339,7 +2339,7 @@ function render() {
   $("viewAll").style.display = showAll ? "" : "none";
   $("contestView").style.display = showAll ? "none" : "";
   if (showAll) {
-    setHtml($("root5All"), top5Html(R, R0, null));
+    if (setHtml($("root5All"), top5Html(R, R0, null))) alignTop5($("root5All"));
     renderTiles(R);
     renderStrip(R);
     renderRooting(R, R0);
@@ -2514,6 +2514,16 @@ function top5List(R, contest, only) {
 }
 /** Three rows: the live list, the games in progress only (with scores; hidden while nothing is on),
  *  and the frozen start-of-day list (checked off ✓/✗ as real results land). */
+/** The three rooting lists as columns with no slack (Corey, Dec 20 2026: "remove all the extra space"): each rank column
+ *  is as wide as its widest chip across the rows — every other chip in the column stretches to it, its $ on the right. */
+function alignTop5(root) {
+  if (!root) return;
+  const rows = [...root.querySelectorAll(".root5")].filter(r => r.querySelector(".r5chip"));
+  if (rows.length < 2) return;
+  const cols = [];
+  for (const r of rows) r.querySelectorAll(".r5chip").forEach((c, i) => { c.style.width = ""; cols[i] = Math.max(cols[i] || 0, c.getBoundingClientRect().width); });
+  for (const r of rows) r.querySelectorAll(".r5chip").forEach((c, i) => { c.style.width = Math.ceil(cols[i]) + "px"; });
+}
 function top5Html(R, R0, contest) {
   const day = R0 ? top5List(R0, contest) : [];
   const now = top5List(R, contest);
@@ -2886,6 +2896,7 @@ function renderContestView(c, b) {
   </div>`;
   renderContestView._b = b;
   if (setHtml(cv, cvHtml)) {
+    alignTop5(cv);
     trackDetails(cv);
     cv.querySelectorAll("textarea.impbox, textarea.ourbox").forEach(t => { const v = keepPaste[t.className.split(" ")[0] + ":" + t.dataset.c]; if (v) t.value = v; });
     cv.querySelectorAll(".subtabs button").forEach(btn => btn.onclick = () => {
