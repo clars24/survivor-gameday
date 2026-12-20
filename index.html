@@ -382,9 +382,37 @@ function dayFrozen(g) {
   const lv = live.games[gameKey(g)];
   return !lv || !lv.date || lv.date >= DAY_FROM;   // unknown date = frozen like the rest of the week
 }
+/** The shared start-of-week record for a game (state.pre[W<n>][game] = home win probability before kickoff), or null. */
+function preOf(g) {
+  const r = state.pre && state.pre["W" + g.week], v = r && r[gameKey(g)];
+  return v != null && !isNaN(v) ? Math.max(0.01, Math.min(0.99, Number(v))) : null;
+}
+/** The game's PREGAME home win probability: the shared record → Kalshi's last pregame mid → Kalshi's live mid while the
+ *  game is still pregame → the market line (ESPN's moneyline / spread) → ESPN's opener → null. Never an in-play read. */
+function pregameP(g) {
+  const pre = preOf(g);
+  if (pre != null) return pre;
+  const lv = live.games[gameKey(g)];
+  if (!lv) return null;
+  const c = v => v != null && !isNaN(v) ? Math.max(0.01, Math.min(0.99, Number(v))) : null;
+  let p = c(lv.ks0);
+  if (p == null && (!lv.state || lv.state === "pre")) p = c(lv.ks);
+  if (p == null) p = c(lv.mkt);
+  if (p == null) p = c(lv.wp0);
+  return p;
+}
 function winP(team, g) {
   const k = gameKey(g);
   const lv = live.games[k];
+  if (dayFrozen(g)) {
+    // the start-of-week replay (Corey, Dec 20 2026: "numbers before any game is played"): a typed number, else the
+    // game's pregame price — a finished or in-play game must never read its in-play mid, its result, or the model
+    const t0 = state.winp && state.winp[k];
+    if (t0 != null && !isNaN(t0)) { const pHome = Math.max(0.001, Math.min(0.999, t0 / 100)); return team === g.home ? pHome : 1 - pHome; }
+    const p0 = pregameP(g);
+    if (p0 != null) return team === g.home ? p0 : 1 - p0;
+    return modelWinP(team, g);
+  }
   if (!dayFrozen(g) && lv && lv.state === "in" && lv.ks != null && !isNaN(lv.ks) && Date.now() - (lv.ksAt || 0) < KS_FRESH) {
     // Kalshi's game market trades through the game: its mid IS the live win probability (Corey, Dec 19 2026:
     // Kalshi over ESPN wherever it is listed)
@@ -398,7 +426,7 @@ function winP(team, g) {
     // only the in-game MOVEMENT from its own opener (a log-odds shift). At kickoff this
     // equals the market line exactly — no source-switch jolt — and a blowout still prices
     // to ~0/100%. Without a market line (or opener), fall back to ESPN's raw number.
-    const anchor = lv.ks0 != null && !isNaN(lv.ks0) ? lv.ks0 : lv.mkt;   // Kalshi's pregame mid anchors when it was seen
+    const anchor = pregameP(g);   // the shared pregame record, else Kalshi's pregame mid, else the market line, else ESPN's opener
     if (anchor != null && !isNaN(anchor) && lv.wp0 != null && !isNaN(lv.wp0)) {
       const lg = x => Math.log(x / (1 - x));
       const mkt = Math.max(0.01, Math.min(0.99, Number(anchor)));
@@ -412,7 +440,8 @@ function winP(team, g) {
   if (lv && (lv.ks != null || lv.ks0 != null)) {   // pregame: Kalshi's mid, the two sides normalised to 100
     // once the game has kicked off (or in the start-of-week replay) the pregame read is the LAST PREGAME mid, ks0 —
     // ks keeps following the in-play price
-    const v = lv.state && lv.state !== "pre" && lv.ks0 != null ? lv.ks0 : lv.ks != null ? lv.ks : lv.ks0;
+    const pre = preOf(g);
+    const v = lv.state && lv.state !== "pre" ? (lv.ks0 != null ? lv.ks0 : pre != null ? pre : lv.ks) : lv.ks != null ? lv.ks : lv.ks0;
     if (v != null && !isNaN(v)) { const p = Math.max(0.01, Math.min(0.99, Number(v))); return team === g.home ? p : 1 - p; }
   }
   if (lv && lv.mkt != null && !isNaN(lv.mkt)) {
@@ -487,6 +516,7 @@ let state = {
   sizes:  {},
   results: {},
   winp:   {},
+  pre:    {},   // pre[W<n>][game] = home win probability before kickoff — the shared start-of-week record (recordPre)
   money:  { pots: {}, fees: {} },
   share:  {}                       // share[c][entryName] = fraction of the entry we own (absent = 1)
 };
@@ -496,7 +526,7 @@ function normalizeState() {
     if (!state[k]) state[k] = {};
     for (const c of CONTEST_KEYS) if (!state[k][c]) state[k][c] = k === "names" ? [] : {};
   }
-  for (const k of ["sizes", "results", "winp", "share", "off", "worth", "worth0"]) if (!state[k]) state[k] = {};   // off[c][leg] = games we are KNOWN to be off
+  for (const k of ["sizes", "results", "winp", "pre", "share", "off", "worth", "worth0"]) if (!state[k]) state[k] = {};   // off[c][leg] = games we are KNOWN to be off
   if (!state.pool) state.pool = {};        // packed entry-level pool (see packPool)
   if (!state.money) state.money = { pots: {}, fees: {} };
   if (!state.money.pots) state.money.pots = {};
@@ -1682,6 +1712,40 @@ const fmtN = v => v >= 100 ? Math.round(v).toLocaleString("en-US") : (Math.round
 const ESPN_TEAM = { WSH: "WAS", LA: "LAR" };
 function espnAbbr(a) { a = String(a || "").toUpperCase(); return NAMES[a] ? a : ESPN_TEAM[a] || null; }
 let livePollFails = 0, livePollLast = 0, livePollWeek = 0, livePollDoneWeek = 0;
+/** ESPN's pregame market as the home win probability: the moneyline with the vig taken out, else the spread. */
+function pickcenterP(sm) {
+  const pc = sm && sm.pickcenter && sm.pickcenter[0];
+  if (!pc) return null;
+  const imp = ml => { ml = Number(ml); if (!ml || isNaN(ml)) return null; return ml < 0 ? -ml / (-ml + 100) : 100 / (ml + 100); };
+  const h = imp(pc.homeTeamOdds && pc.homeTeamOdds.moneyLine), a = imp(pc.awayTeamOdds && pc.awayTeamOdds.moneyLine);
+  if (h != null && a != null && h + a > 0) return h / (h + a);
+  const sp = Number(pc.spread);   // ESPN's spread is the home team's: GB −13.5 at home reads −13.5
+  return pc.spread != null && !isNaN(sp) ? normCdf(-sp / MARGIN_SD) : null;
+}
+/** The shared start-of-week prices (Corey, Dec 20 2026: the start-of-week list prices every game as it stood BEFORE ANY GAME
+ *  of the week was played). Until the week's first kickoff every game's latest pregame price (Kalshi's mid, else the market
+ *  line) is written to state.pre[W<n>][game] (synced, 3 decimals); once any game has started the record is frozen and only a
+ *  game still missing from it is added — so a viewer joining mid-game, or a replay after the week, prices the start of
+ *  week identically, with no in-play read behind it. Claude can backfill a week with dbwrite (key pre/W<n>). */
+function recordPre(w) {
+  if (!state.pre) state.pre = {};
+  const wk = "W" + w, P = state.pre[wk] || (state.pre[wk] = {});
+  const started = SCHEDULE.some(g => g.week === w && ((live.games[gameKey(g)] || {}).state === "in" || (live.games[gameKey(g)] || {}).state === "post" || !!state.results[gameKey(g)]));
+  let changed = false;
+  for (const g of SCHEDULE) {
+    if (g.week !== w) continue;
+    const k = gameKey(g), lv = live.games[k];
+    if (!lv || lv.state !== "pre") continue;
+    if (started && P[k] != null) continue;          // frozen at the week's first kickoff
+    const v = lv.ks != null && !isNaN(lv.ks) ? lv.ks : lv.mkt;
+    if (v == null || isNaN(v)) continue;
+    const r = Math.round(Number(v) * 1000) / 1000;
+    if (P[k] === r) continue;
+    if (P[k] == null || Math.abs(P[k] - r) >= 0.01) changed = true;   // a save (sync / republish) only for a new game or a full point
+    P[k] = r;
+  }
+  return changed;
+}
 async function livePoll(force) {
   if (!force && document.hidden) return;
   if (livePollFails >= 3 && Date.now() - livePollLast < 300000) return;   // back off to 5 min after repeated failures
@@ -1712,7 +1776,7 @@ async function livePoll(force) {
       const lv = live.games[k] = {
         state: st.state, detail: st.shortDetail || "",
         as: Number((flip ? home : away).score), hs: Number((flip ? away : home).score), id: ev.id,
-        wp: prev.wp, mkt: prev.mkt, ks: prev.ks, ksAt: prev.ksAt, ks0: prev.ks0, flip,
+        wp: prev.wp, mkt: prev.mkt, mktML: prev.mktML, pcAt: prev.pcAt, ks: prev.ks, ksAt: prev.ksAt, ks0: prev.ks0, flip,
         date: ev.date ? new Date(ev.date).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) : null
       };
       const odds = comp.odds && comp.odds[0];   // ESPN keeps the pregame line on the feed all day
@@ -1720,30 +1784,38 @@ async function livePoll(force) {
         const m = String(odds.details).match(/([A-Z]{2,4})\s*([+-][\d.]+)/);   // e.g. "KC -3.0"
         if (m) {
           const fav = espnAbbr(m[1]), line = Math.abs(parseFloat(m[2]));
-          if ((fav === g.home || fav === g.away) && !isNaN(line))
+          if ((fav === g.home || fav === g.away) && !isNaN(line) && lv.mktML == null)   // the moneyline (below) is the sharper read
             lv.mkt = normCdf((fav === g.home ? line : -line) / MARGIN_SD);
         }
       }
       if (lv.state === "in") inGame.push({ k, id: ev.id, flip });
+      // ESPN drops the line from the scoreboard at kickoff, but the game summary keeps the pregame moneyline
+      // (pickcenter) all week: fetch it once per game, so a device joining mid-game — or the start-of-week
+      // replay of a finished game — still has the pregame price (retry every 10 min until it lands)
+      else if (lv.mktML == null && !(lv.pcAt > Date.now() - 600000)) inGame.push({ k, id: ev.id, flip, pcOnly: true });
       if (lv.state === "post" && !isNaN(lv.as) && !isNaN(lv.hs)) {
         const winner = lv.as === lv.hs ? "TIE" : lv.hs > lv.as ? g.home : g.away;
         if (state.results[k] !== winner) { state.results[k] = winner; changed = true; }
       }
     }
-    for (const s of inGame) {   // one small call per live game for ESPN's in-game win probability
+    for (const s of inGame) {   // one small call per live game (ESPN's in-game win probability) and once per game for its pregame line
       try {
         const sm = await fetch("https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event=" + s.id).then(r => r.json());
-        const wpArr = sm && sm.winprobability;
+        const lvs = live.games[s.k];
+        const fl = p => s.flip ? 1 - p : p;   // ESPN's "home" is our away on a flipped neutral-site game
+        lvs.pcAt = Date.now();
+        const wpArr = !s.pcOnly && sm && sm.winprobability;
         if (wpArr && wpArr.length) {
-          const fl = p => s.flip ? 1 - p : p;   // ESPN's "home" is our away on a flipped neutral-site game
           const p = Number(wpArr[wpArr.length - 1].homeWinPercentage);
-          if (!isNaN(p)) live.games[s.k].wp = fl(p);
+          if (!isNaN(p)) lvs.wp = fl(p);
           const p0 = Number(wpArr[0].homeWinPercentage);   // ESPN's opener — the anchor for the market blend
-          if (!isNaN(p0)) live.games[s.k].wp0 = fl(p0);
+          if (!isNaN(p0)) lvs.wp0 = fl(p0);
         }
+        if (lvs.mktML == null) { const pm = pickcenterP(sm); if (pm != null) { lvs.mktML = fl(pm); lvs.mkt = lvs.mktML; } }
       } catch (e) {}
     }
     await ksDone;
+    if (recordPre(w)) changed = true;
     if (changed) queueSave();
     livePollDoneWeek = w;        // a full poll for this week has landed — first paint may proceed
     if (w === week) saveMkt();   // never cache one week's lines under another's key
@@ -1831,8 +1903,8 @@ function isLiveGame(g) {
 /* Path bumped to /gameday2026b when the flash-loop fix shipped: tabs still running the pre-fix build
  * fight over the OLD path and can never clobber this one. */
 const SYNC_URL = "https://survivor-gameday-default-rtdb.firebaseio.com/gameday2026b";
-const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "money", "share", "off", "worth", "worth0", "_sync"];
-const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, money: 2, share: 2, off: 2, worth: 3, worth0: 2, _sync: 1 };
+const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "pre", "money", "share", "off", "worth", "worth0", "_sync"];
+const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, pre: 2, money: 2, share: 2, off: 2, worth: 3, worth0: 2, _sync: 1 };
 const glue = { last: "", es: null, timer: null, pushing: false, pendingRemote: null, on: false,
                editor: false, user: null };
 /* Firebase web config — not secret; the database rules are the lock. */
@@ -2134,7 +2206,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797777731242";
+const BUILD_ID = "1797794607692";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
