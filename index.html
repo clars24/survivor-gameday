@@ -496,7 +496,7 @@ function normalizeState() {
     if (!state[k]) state[k] = {};
     for (const c of CONTEST_KEYS) if (!state[k][c]) state[k][c] = k === "names" ? [] : {};
   }
-  for (const k of ["sizes", "results", "winp", "share", "off", "worth"]) if (!state[k]) state[k] = {};   // off[c][leg] = games we are KNOWN to be off
+  for (const k of ["sizes", "results", "winp", "share", "off", "worth", "worth0"]) if (!state[k]) state[k] = {};   // off[c][leg] = games we are KNOWN to be off
   if (!state.pool) state.pool = {};        // packed entry-level pool (see packPool)
   if (!state.money) state.money = { pots: {}, fees: {} };
   if (!state.money.pots) state.money.pots = {};
@@ -530,14 +530,32 @@ function ownOf(c, n) {
  * EV engine weights the field's pick mass by it (legUnits → legPairs(.., units) → fieldAliveEntering().u → every pot-
  * share denominator): a result that kills high-value entries moves our share more than its head count says. The
  * unlisted remainder still takes k; a fully listed pool averages 1× and k = 1. Captions keep head counts (Corey). */
-let WORTH = {}, _worthSig = "";
+/* START-OF-WEEK VALUATIONS (Corey, Dec 20 2026: "freeze start of week"): state.worth0[c] = { week, at, src, tab } is the
+ * worth table as it stood at the start of the week. The start-of-week EV, the start-of-week rooting list and the board's
+ * Start column price off it (withWorth0), so a mid-week revaluation moves only the live numbers. A worth0 from another
+ * week is ignored; with none, the start of week uses the live table as before. */
+let WORTH = {}, WORTH0 = {}, _worthSig = "";
+function withWorth0(fn) {
+  const cs = Object.keys(WORTH0);
+  if (!cs.length) return fn();
+  const cur = WORTH; WORTH = Object.assign({}, cur, WORTH0);
+  try { return fn(); } finally { WORTH = cur; }
+}
 function worthRefresh() {
-  const sig = JSON.stringify(state.worth || {}) + "|" + week;
+  const sig = JSON.stringify(state.worth || {}) + "|" + JSON.stringify(state.worth0 || {}) + "|" + week;
   if (sig === _worthSig) return;              // WORTH's identity is the pair cache's key — rebuild only on a change
   _worthSig = sig;
-  WORTH = {};
+  WORTH = {}; WORTH0 = {};
   for (const c of CONTEST_KEYS) {
-    const tab = (state.worth || {})[c] || {};
+    const rec = buildWorth(c, (state.worth || {})[c] || {});
+    if (rec) WORTH[c] = rec;
+    const w0 = (state.worth0 || {})[c];
+    if (w0 && Number(w0.week) === week && w0.tab) { const r0 = buildWorth(c, w0.tab); if (r0) WORTH0[c] = r0; }
+  }
+}
+/** One contest's worth record from a worth table (ours by name, the field's packed list, _base) — or null. */
+function buildWorth(c, tab) {
+  {
     const ours = new Set(state.names[c] || []);
     const listed = new Map();                 // name -> x: ours from the per-name keys, then the field's packed list
     for (const n of Object.keys(tab)) if (n[0] !== "_" && tab[n] && Number(tab[n].x) > 0 && ours.has(n)) listed.set(n, Number(tab[n].x));
@@ -552,14 +570,27 @@ function worthRefresh() {
         listed.set(n, x); nField++; if (x < lo) lo = x; if (x > hi) hi = x;
       }
     }
-    if (!listed.size) continue;
+    if (!listed.size) return null;
     let N = tab._base && Number(tab._base.N) > 0 ? Number(tab._base.N) : 0;   // the sheet's pool basis
     if (!N) for (const leg of legsForWeek(c, week)) { const fd = state.field[c][leg.id]; if (fd && fd.alive > 0) N = Number(fd.alive); }
     let X = 0; for (const x of listed.values()) X += x;
     const k = N > listed.size && N > X ? (N - X) / (N - listed.size) : 1;
-    WORTH[c] = { k, N, m: {}, norm: new Map(), nOurs, nField, fieldLo: lo, fieldHi: hi };
-    for (const [n, x] of listed) { WORTH[c].m[n] = x / k; WORTH[c].norm.set(normEnt(n), x / k); }
+    const rec = { k, N, m: {}, norm: new Map(), nOurs, nField, fieldLo: lo, fieldHi: hi };
+    for (const [n, x] of listed) { rec.m[n] = x / k; rec.norm.set(normEnt(n), x / k); }
+    return rec;
   }
+}
+/** The week's entering basis on the START-OF-WEEK valuations: b itself when none is frozen (or it is the live table). */
+function weekStartBasis(c, b) {
+  if (!b || !WORTH0[c] || WORTH0[c] === WORTH[c]) return b;
+  return withWorth0(() => contestWeekEV(c, week, null, { noScen: true })) || b;
+}
+/** Short label for the frozen valuations' date, from the table's source line. */
+function worth0Label(c) {
+  const w0 = (state.worth0 || {})[c];
+  if (!w0 || !WORTH0[c]) return "";
+  const d = (JSON.stringify((w0.tab && w0.tab._base) || {}).match(/20\d\d-\d\d-\d\d/) || [])[0];
+  return d ? "valued as of " + d.slice(5).replace("-", "/") : "start-of-week valuations";
 }
 /** One spelling for an entry across its sources: the pool says "edac-46", our Setup list "edac 46", the EV Board "edac #46". */
 const normEnt = n => String(n).trim().toUpperCase().replace(/\s*[-#]\s*(\d+)$/, " $1");
@@ -812,7 +843,8 @@ function contestStartEV(c) {
 /** Start-of-week EV: in the contest's first week it IS the contest start; afterwards pro-rata entering. */
 function weekStartEV(c, b) {
   if (legIndex(c, b.legs[0].id) === 0) return contestStartEV(c);
-  return b.Fin0 > 0 ? b.pot * b.Min0 / potDenom(b.wm, b.wm ? b.Fu0 : b.Fin0, b.Min0N, b.Uin0 || 0) : 0;
+  const s = weekStartBasis(c, b);
+  return s.Fin0 > 0 ? s.pot * s.Min0 / potDenom(s.wm, s.wm ? s.Fu0 : s.Fin0, s.Min0N, s.Uin0 || 0) : 0;
 }
 function potOf(c) {
   const o = Number(state.money.pots[c]);
@@ -1741,8 +1773,8 @@ function isLiveGame(g) {
 /* Path bumped to /gameday2026b when the flash-loop fix shipped: tabs still running the pre-fix build
  * fight over the OLD path and can never clobber this one. */
 const SYNC_URL = "https://survivor-gameday-default-rtdb.firebaseio.com/gameday2026b";
-const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "money", "share", "off", "worth", "_sync"];
-const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, money: 2, share: 2, off: 2, worth: 3, _sync: 1 };
+const SYNC_KEYS = ["names", "mine", "field", "sizes", "results", "winp", "money", "share", "off", "worth", "worth0", "_sync"];
+const SYNC_DEPTH = { names: 2, mine: 3, field: 3, sizes: 1, results: 1, winp: 1, money: 2, share: 2, off: 2, worth: 3, worth0: 2, _sync: 1 };
 const glue = { last: "", es: null, timer: null, pushing: false, pendingRemote: null, on: false,
                editor: false, user: null };
 /* Firebase web config — not secret; the database rules are the lock. */
@@ -2044,7 +2076,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797745426201";
+const BUILD_ID = "1797746727418";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2165,7 +2197,7 @@ function render() {
   const special = legsForWeek("circa", week).find(l => l.special);
   DAY_FROM = special && special.games.length && special.games.every(g => resultOf(g)) ? todayET() : null;
   DAY_MODE = true;
-  try { R0 = rootingGuide(week); } finally { DAY_MODE = false; }
+  try { R0 = withWorth0(() => rootingGuide(week)); } finally { DAY_MODE = false; }   // start of week: frozen valuations
   renderTabs(R);
   const showAll = tab === "all";
   $("viewAll").style.display = showAll ? "" : "none";
@@ -2609,7 +2641,7 @@ function renderContestView(c, b) {
           <div class="s">alive ${fmtMoney(b.evNow)}</div></div>
         <div class="cev"><div class="k">Start of Week EV</div>
           <div class="v" style="color:var(--ink-3)">${fmtMoney(startWk)}</div>
-          <div class="s">entering week ${week}</div></div>
+          <div class="s">entering week ${week}${worth0Label(c) ? " · " + worth0Label(c) : ""}</div></div>
         <div class="cev"><div class="k">Start of Contest EV</div>
           <div class="v" style="color:var(--ink-3)">${fmtMoney(startEV)}</div>
           <div class="s">at contest start</div></div>`;
@@ -2651,7 +2683,8 @@ function renderContestView(c, b) {
       })()}
       ${(() => {
         const shareNow = b.F > 0 ? 100 * b.M / potDenom(b.wm, b.wm ? b.Fu : b.F, b.Mn, b.U || 0) : 0;
-        const shareIn = b.Fin0 > 0 ? 100 * b.Min0 / potDenom(b.wm, b.wm ? b.Fu0 : b.Fin0, b.Min0N, b.Uin0 || 0) : 0;
+        const s0 = weekStartBasis(c, b);
+        const shareIn = s0.Fin0 > 0 ? 100 * s0.Min0 / potDenom(s0.wm, s0.wm ? s0.Fu0 : s0.Fin0, s0.Min0N, s0.Uin0 || 0) : 0;
         const d = shareNow - shareIn;
         const dCol = d >= 0.005 ? "var(--money)" : d <= -0.005 ? "var(--bad)" : "var(--ink-3)";
         return `<div class="stat"><span class="k">Our share</span>
