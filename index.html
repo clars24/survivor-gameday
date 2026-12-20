@@ -1933,7 +1933,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797737733315";
+const BUILD_ID = "1797738020988";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -2572,7 +2572,7 @@ function renderContestView(c, b) {
         </tr>`;
       })()}</tbody></table></div>
       ${comboTableHtml(c, b)}
-      ${(() => { const al = aliveEntriesHtml(c, b); return al ? `<details data-id="alive-${c}" class="ourpicks" open><summary>Alive entries — ${al.n}${al.nMine ? ` · ${al.nMine} ours` : ""}</summary>${al.html}</details>` : ""; })()}
+      ${(() => { const al = aliveEntriesHtml(c, b); return al ? `<details data-id="alive-${c}" class="alivewrap" open><summary>Alive entries — ${al.n}${al.nMine ? ` · ${al.nMine} ours` : ""}</summary>${al.html}</details>` : ""; })()}
       <details data-id="picks-${c}" class="ourpicks"><summary>Our picks — ${fmtHeads(b.Min0N, b.Min0)} entries</summary>${combosHtml(c, b)}${pickEditorHtml(c, b)}</details>
       <details data-id="setup-${c}" class="setwrap"><summary>Setup &amp; import</summary>${setupHtml(c)}</details>`}
   </div>`;
