@@ -933,8 +933,11 @@ function legEv(c, leg, fd) {
   return any ? ev : null;
 }
 function legUnits(c, leg, fd) {
-  if (!c || !fieldWeighted(c) || !fd || !(fd.alive > 0) || fd.src === "percent" || !pool[c] || !pool[c].legs[leg.id]) return null;
-  const P = pool[c], col = P.legs[leg.id], W = WORTH[c], own = {}, pp = {}, seen = new Set(), ents = [], revealed = new Set();
+  if (!c || !fieldWeighted(c) || !fd || !(fd.alive > 0) || fd.src === "percent" || !pool[c] || (!pool[c].legs[leg.id] && !fd.own)) return null;
+  // No pool column yet (a projected field before the picks are revealed — Circa Christmas / Splash W16, Dec 24 2026): every
+  // entry is "unrevealed", so the import's counts carry the whole field at the remainder's mean value — and the EV
+  // revaluation (legEv) still applies per team through rf(t). Before this the EV map sat idle until the official import.
+  const P = pool[c], col = P.legs[leg.id] || [], W = WORTH[c], own = {}, pp = {}, seen = new Set(), ents = [], revealed = new Set();
   let alive = 0, heads = 0, sumKnown = 0, nKnown = 0;
   for (let i = 0; i < col.length; i++) {
     const ps = pickTeams(col[i]);
@@ -2212,7 +2215,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1797795807341";
+const BUILD_ID = "1798122728713";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
