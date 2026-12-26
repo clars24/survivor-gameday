@@ -932,20 +932,64 @@ function legEv(c, leg, fd) {
   for (const t in fd.ev) { const v = Number(fd.ev[t]); if (NAMES[t] && v > 0) { ev[t] = v; any = true; } }
   return any ? ev : null;
 }
+/* PICKS BY ENTRY WITH PROBABILITIES (Cade's by-entry Circa projection, W16, Dec 26 2026 — Corey: "i want the teams assigned
+ * to entries … then we know if good value entries are on cincy"): fd.dist = { names: "\n"-joined entry names, p: "\n"-joined
+ * rows "NO:0.7 LAC:0.25 TB:0.05" (a lock is "CIN:1"; on a ×2 leg the row sums to 2), st: one letter per entry (L locked,
+ * P projected, O ours — without it a single team at 100% counts as locked), src, at }. Packed like worth._field
+ * because entry names carry '#', '$' and '.' (not allowed in Firebase keys). The EV engine spreads each listed entry's own
+ * worth over its split (legUnits); a pool-column pick for the same entry wins, and the map is ignored once src is "entries". */
+const _distCache = new WeakMap();
+function legDist(c, leg, fd) {
+  if (!fd || !fd.dist || typeof fd.dist !== "object" || fd.src === "entries") return null;
+  const d = fd.dist, hit = _distCache.get(d);
+  if (hit) return hit;
+  const names = String(d.names || "").split("\n"), rows = String(d.p || "").split("\n"), st = typeof d.st === "string" ? d.st : "", list = [], byKey = new Map(), picks = leg.picks || 1;
+  for (let i = 0; i < names.length && i < rows.length; i++) {
+    const name = names[i].trim();
+    if (!name) continue;
+    const p = {}; let sum = 0;
+    for (const tok of rows[i].trim().split(/\s+/)) {
+      const m = tok.match(/^([A-Z]{2,3}):([\d.]+)$/);
+      if (!m || !NAMES[m[1]]) continue;
+      const v = Number(m[2]);
+      if (v > 0) { p[m[1]] = (p[m[1]] || 0) + v; sum += v; }
+    }
+    if (!(sum > 0)) continue;
+    const ts = Object.keys(p).sort((a, b) => p[b] - p[a]);
+    const sure = ts.length === picks && ts.every(t => p[t] >= 1 - 1e-9);
+    const e = { name, key: normEnt(name), p, ts, sum, locked: st ? sure && /[LO]/.test(st[i] || "") : sure };
+    if (!byKey.has(e.key)) { list.push(e); byKey.set(e.key, e); }
+  }
+  const rec = { list, byKey, src: d.src || "", n: list.length, nLocked: list.filter(e => e.locked).length };
+  _distCache.set(d, rec);
+  return rec;
+}
 function legUnits(c, leg, fd) {
   if (!c || !fieldWeighted(c) || !fd || !(fd.alive > 0) || fd.src === "percent" || !pool[c] || (!pool[c].legs[leg.id] && !fd.own)) return null;
   // No pool column yet (a projected field before the picks are revealed — Circa Christmas / Splash W16, Dec 24 2026): every
   // entry is "unrevealed", so the import's counts carry the whole field at the remainder's mean value — and the EV
   // revaluation (legEv) still applies per team through rf(t). Before this the EV map sat idle until the official import.
   const P = pool[c], col = P.legs[leg.id] || [], W = WORTH[c], own = {}, pp = {}, seen = new Set(), ents = [], revealed = new Set();
+  const colKeys = new Set(), colHeads = {};
   let alive = 0, heads = 0, sumKnown = 0, nKnown = 0;
   for (let i = 0; i < col.length; i++) {
     const ps = pickTeams(col[i]);
     if (!ps.length) continue;
     const nm = P.names[i], u = worthOf(c, nm), key = normEnt(nm);
-    alive += u; heads++; ents.push({ ps, u });
-    for (const t of ps) revealed.add(t);
+    alive += u; heads++; ents.push({ ps, u }); colKeys.add(key);
+    for (const t of ps) { revealed.add(t); colHeads[t] = (colHeads[t] || 0) + 1; }
     if (W.norm.has(key) && !seen.has(key)) { seen.add(key); sumKnown += u; nKnown++; }
+  }
+  /* Entries with a PROJECTED SPLIT (fd.dist): each one is a head at its own worth, spread over its teams by probability.
+   * The import's counts then only carry the entries listed in neither the column nor the map (counts minus the heads
+   * already placed, per team). */
+  const D = legDist(c, leg, fd), dents = [], distMass = {};
+  if (D) for (const e of D.list) {
+    if (colKeys.has(e.key)) continue;
+    const u = worthOf(c, e.name);
+    alive += u; heads++; dents.push({ e, u });
+    for (const t in e.p) distMass[t] = (distMass[t] || 0) + e.p[t];
+    if (W.norm.has(e.key) && !seen.has(e.key)) { seen.add(e.key); sumKnown += u; nKnown++; }
   }
   /* A PARTIAL reveal (a projected field with only an early game's pickers in the pool — Splash W15: six entries on SEA
    * before the Sunday deadline): the entries without a pick yet keep the import's per-team counts, each at r = the
@@ -957,7 +1001,8 @@ function legUnits(c, leg, fd) {
   if (rest > 0) alive += rest * r;
   if (!(alive > 0)) return null;
   const restOwn = {};   // unrevealed teams: the import's count at the remainder's mean value (0 stays 0)
-  for (const t in fd.own) if (!revealed.has(t)) restOwn[t] = (Number(fd.own[t]) || 0) * r;
+  if (D) { if (rest > 0) for (const t in fd.own) { const m = (Number(fd.own[t]) || 0) - (colHeads[t] || 0) - (distMass[t] || 0); if (m > 1e-9) restOwn[t] = m * r; } }
+  else for (const t in fd.own) if (!revealed.has(t)) restOwn[t] = (Number(fd.own[t]) || 0) * r;
   // EV revaluation (legEv): per-entry factor g = Π 1/EV(pick) × fPick^(picks missing), fPick = the mean per-pick factor
   // of the fully revealed entries; the entries with g ≠ 1 are rescaled by cc so Σ value over the leg's entrants is unchanged
   const ev = legEv(c, leg, fd), picks = leg.picks || 1;
@@ -972,18 +1017,22 @@ function legUnits(c, leg, fd) {
     let fixed = 0, nfRaw = 0, nfAdj = 0;
     for (const e of ents) { const f = g(e.ps); if (f === 1) fixed += e.u; else { nfRaw += e.u; nfAdj += e.u * f; } }
     for (const t in restOwn) { const m = restOwn[t] / picks, f = gt(t); if (f === 1) fixed += m; else { nfRaw += m; nfAdj += m * f; } }
+    for (const d of dents) for (const t in d.e.p) { const m = d.u * d.e.p[t] / picks, f = gt(t); if (f === 1) fixed += m; else { nfRaw += m; nfAdj += m * f; } }
     const cc = nfAdj > 0 ? Math.max(0, alive - fixed) / nfAdj : 1;
+    const rf = t => { const f = gt(t); return f === 1 ? 1 : f * cc; };
     adj = { ev, c: cc, fPick, fixed, nfRaw, nfAdj,
             of: ps => { const f = g(ps); return f === 1 ? 1 : f * cc; },
-            rf: t => { const f = gt(t); return f === 1 ? 1 : f * cc; } };
+            rf,
+            ofDist: e => { let a = 0, sm = 0; for (const t in e.p) { a += e.p[t] * rf(t); sm += e.p[t]; } return sm > 0 ? a / sm : 1; } };
   }
   for (const e of ents) {
     const u = e.u * (adj ? adj.of(e.ps) : 1), ps = e.ps;
     for (const t of ps) own[t] = (own[t] || 0) + u;
     if (ps.length >= 2) { const k = ps[0] < ps[1] ? ps[0] + "|" + ps[1] : ps[1] + "|" + ps[0]; pp[k] = (pp[k] || 0) + u; }
   }
-  for (const t in restOwn) own[t] = restOwn[t] * (adj ? adj.rf(t) : 1);
-  return { own, alive, heads, pp, r, adj };
+  for (const d of dents) for (const t in d.e.p) own[t] = (own[t] || 0) + d.u * d.e.p[t] * (adj ? adj.rf(t) : 1);
+  for (const t in restOwn) own[t] = (own[t] || 0) + restOwn[t] * (adj ? adj.rf(t) : 1);
+  return { own, alive, heads, pp, r, adj, nDist: dents.length };
 }
 /** True when the pool's column for the leg lists at least one entry on t (a revealed pick). */
 function legPickedIn(c, leg, t) {
@@ -1000,7 +1049,7 @@ function legPairs(fd, leg, c, units) {
   // record built before it would otherwise serve the independence fit for the rest of the session (Dec 20 2026)
   const colK = c && pool[c] && pool[c].legs ? pool[c].legs[leg.id] : undefined;
   const hit = _pairCache.get(fd);
-  if (hit && hit.leg === leg && hit.W === W && hit.col === colK && hit.ev === fd.ev && hit[slot]) return hit[slot];
+  if (hit && hit.leg === leg && hit.W === W && hit.col === colK && hit.ev === fd.ev && hit.dist === fd.dist && hit[slot]) return hit[slot];
   const U = units ? legUnits(c, leg, fd) : null;
   const own = U ? U.own : fd.own, alive = U ? U.alive : fd.alive;
   const s = {}, a = {};
@@ -1066,7 +1115,7 @@ function legPairs(fd, leg, c, units) {
     }
   }
   const P = { s, a, ppm: pp, units: !!U, adj: U ? U.adj : null };
-  const rec = hit && hit.leg === leg && hit.W === W && hit.col === colK && hit.ev === fd.ev ? hit : { leg, W, col: colK, ev: fd.ev };
+  const rec = hit && hit.leg === leg && hit.W === W && hit.col === colK && hit.ev === fd.ev && hit.dist === fd.dist ? hit : { leg, W, col: colK, ev: fd.ev, dist: fd.dist };
   rec[slot] = P; _pairCache.set(fd, rec);
   return P;
 }
@@ -1077,6 +1126,13 @@ function legAdjFactor(c, leg, ps) {
   if (!fd || !(fd.alive > 0) || !fieldWeighted(c)) return 1;
   const P = legPairs(fd, leg, c, true);
   return P && P.adj ? P.adj.of(ps) : 1;
+}
+/** The same factor for a field entry whose pick is a projected split (legDist entry e): its split's expected factor. */
+function legAdjFactorDist(c, leg, e) {
+  const fd = state.field[c][leg.id];
+  if (!fd || !(fd.alive > 0) || !fieldWeighted(c)) return 1;
+  const P = legPairs(fd, leg, c, true);
+  return P && P.adj && P.adj.ofDist ? P.adj.ofDist(e) : 1;
 }
 /** Does this week's EV revaluation apply to the contest (an EV map on one of the week's legs, weighted field)? */
 function weekEvAdj(c, legs) { return fieldWeighted(c) && legs.some(leg => !!legEv(c, leg, state.field[c][leg.id])); }
@@ -2215,7 +2271,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1798122728713";
+const BUILD_ID = "1798325276880";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -3156,6 +3212,9 @@ function aliveEntriesHtml(c, b) {
   const add = name => { const k = normEnt(name); let r = rows.get(k); if (!r) rows.set(k, r = { name, x: null, mine: false, picks: legs.map(() => []) }); return r; };
   if (W) for (const n in W.m) add(n).x = W.m[n] * W.k;
   if (P) legs.forEach((leg, li) => { const col = P.legs[leg.id]; if (!col) return; for (let i = 0; i < col.length; i++) { const ps = pickTeams(col[i]); if (ps.length) add(P.names[i]).picks[li] = ps; } });
+  // projected splits by entry (fd.dist): a revealed pick for the entry wins; ours come from the Portfolio below
+  const DS = legs.map(leg => legDist(c, leg, state.field[c][leg.id]));
+  legs.forEach((leg, li) => { const D = DS[li]; if (!D) return; for (const e of D.list) { const r = add(e.name); if (!r.picks[li].length) { if (!r.dist) r.dist = []; r.dist[li] = e; } } });
   for (const n of (state.names[c] || [])) {
     if (!myEntryAliveUpTo(c, n, i0, null)) continue;
     const r = add(n); r.mine = true; r.name = n;
@@ -3164,28 +3223,63 @@ function aliveEntriesHtml(c, b) {
   }
   if (!rows.size) return null;
   const list = [...rows.values()].map(r => {
-    let lost = false, pending = false, revealed = 0;
-    legs.forEach((leg, li) => { for (const t of r.picks[li]) { revealed++; const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : "TIE"; if (!w) pending = true; else if (w !== t) lost = true; } if (r.picks[li].length < (leg.picks || 1)) pending = true; });
-    return { ...r, lost, pending, revealed };
+    let lost = false, pending = false, revealed = 0, proj = false;
+    legs.forEach((leg, li) => {
+      for (const t of r.picks[li]) { revealed++; const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : "TIE"; if (!w) pending = true; else if (w !== t) lost = true; }
+      const e = !r.picks[li].length && r.dist ? r.dist[li] : null;
+      if (e) {   // a split is out only once every team it could be on has lost
+        proj = true; pending = true;
+        let dead = 0; for (const t of e.ts) { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : "TIE"; if (w && w !== t) dead += e.p[t]; }
+        if (dead >= e.sum - 1e-9) lost = true;
+      } else if (r.picks[li].length < (leg.picks || 1)) pending = true;
+    });
+    return { ...r, lost, pending, revealed, proj };
   });
   list.sort((a, b2) => (a.x == null) - (b2.x == null) || (b2.x || 0) - (a.x || 0) || String(a.name).localeCompare(String(b2.name)));
   const legTh = legs.map(l => `<th>${l.label}${l.picks > 1 ? " ×2" : ""}</th>`).join("");
   const evAdj = weekEvAdj(c, legs);
   const body = list.map((r, i) => {
-    const A = evAdj ? legs.reduce((a, leg, li) => a * legAdjFactor(c, leg, r.picks[li]), 1) : 1;
+    const A = evAdj ? legs.reduce((a, leg, li) => a * (!r.picks[li].length && r.dist && r.dist[li] ? legAdjFactorDist(c, leg, r.dist[li]) : legAdjFactor(c, leg, r.picks[li])), 1) : 1;
     const thru = !evAdj ? "" : `<td class="num"${r.x == null || r.lost ? ' style="color:var(--ink-3)"' : ""}>${r.x == null ? "—" : r.lost ? "0" : (r.x * A).toFixed(2) + "×"}</td>`;
     const cells = legs.map((leg, li) => {
-      const ps = r.picks[li];
+      const ps = r.picks[li], e = !ps.length && r.dist ? r.dist[li] : null;
+      if (e) {
+        const srcT = esc(DS[li] && DS[li].src || "projection");
+        return `<td style="white-space:nowrap">${e.ts.map(t => { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : null; const cls = w ? (w === t ? "stW" : "stL") : ""; return `<span class="${cls} projpick" title="${e.locked ? "locked on the projection board (not Circa's official record yet)" : "projected split"} — ${srcT}">${logo(t)} ${t}${e.locked ? "" : ` <span class="s2">${Math.round(100 * e.p[t] / (leg.picks || 1))}%</span>`}<sup>${e.locked ? "L" : "p"}</sup></span>`; }).join(" · ")}</td>`;
+      }
       if (!ps.length) return `<td class="s2" style="white-space:nowrap">—</td>`;
       const fdL = state.field[c][leg.id], pj = fdL && fdL.proj && fdL.proj[r.name] ? String(fdL.proj[r.name]).split("+") : [];
       return `<td style="white-space:nowrap">${ps.map(t => { const g = gameOfTeam(leg, t), w = g ? winnerOf(g, null) : null; const cls = w ? (w === t ? "stW" : "stL") : ""; const isP = pj.includes(t); return `<span class="${cls}${isP ? " projpick" : ""}"${isP ? ` title="projected — ${esc(fdL.projSrc || "a projection")}"` : ""}>${logo(t)} ${t}${isP ? "<sup>p</sup>" : ""}</span>`; }).join(" + ")}</td>`;
     }).join("");
-    const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">${r.revealed ? "pending" : "not revealed"}</span>`;
+    const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">${r.revealed ? "pending" : r.proj ? "projected" : "not revealed"}</span>`;
     return `<tr class="${r.mine ? "mineRow" : ""}${r.lost ? " dead" : ""}"><td class="num s2">${i + 1}</td><td style="white-space:nowrap">${esc(r.name)}${r.mine ? ' <span class="s2">(ours)</span>' : ""}</td><td class="num"${r.x == null ? ' style="color:var(--ink-3)"' : ""}>${r.x == null ? "—" : r.x.toFixed(2) + "×"}</td>${thru}${cells}<td>${status}</td></tr>`;
   }).join("");
   const evTxt = evAdj ? ` <b>If through</b> is the entry's worth once it survives this week: worth ÷ the EV Board's EV of its pick${legs.some(l => l.picks > 1) ? " (÷ each pick on a ×2 leg)" : ""}, every revalued entry rescaled so the field still totals 100%; a team whose game was already played when the table was taken keeps its worth.` : "";
   const src = W ? (((state.worth[c] || {})._field || {}).src || ((state.worth[c] || {})._base || {}).src || "") : "";
-  const html = `<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.${evTxt}${legs.some(l => state.field[c][l.id] && state.field[c][l.id].proj && Object.keys(state.field[c][l.id].proj).length) ? ` A pick marked <sup>p</sup> is <b>projected</b>, not revealed (${esc((legs.map(l => state.field[c][l.id] && state.field[c][l.id].projSrc).find(Boolean)) || "projection")}).` : ""}</div>
+  /* WHO IS ON EACH TEAM (dist weeks): the week's pick mass per team in heads and in worth, so a team carrying the field's
+   * best entries stands out (Corey, Dec 26 2026: "then we know if good value entries are on cincy"). Locked picks and
+   * revealed picks count 1, a split by its probability; an entry with no worth listed counts at the average. */
+  let byTeam = "";
+  const dli = DS.findIndex(Boolean);   // the leg with the by-entry projection (Circa week 16 = Christmas + W16: the W16 leg)
+  if (dli >= 0) {
+    const T = {}, kAvg = W ? W.k : 1, dleg = legs[dli];
+    for (const r of list) {
+      if (r.lost) continue;
+      const x = r.x != null ? r.x : kAvg, e = !r.picks[dli].length && r.dist ? r.dist[dli] : null;
+      const m = e ? e.p : Object.fromEntries(r.picks[dli].map(t => [t, 1]));
+      for (const t in m) { const o = T[t] || (T[t] = { n: 0, v: 0, ours: 0, top: [] }); o.n += m[t]; o.v += m[t] * x; if (r.mine) o.ours += m[t]; if (m[t] >= 0.5 && !r.lost) o.top.push({ name: r.name, x, p: m[t], mine: r.mine }); }
+    }
+    const ts = Object.keys(T).filter(t => T[t].n > 1e-9).sort((a, b2) => T[b2].n - T[a].n);
+    const N = ts.reduce((a, t) => a + T[t].n, 0), V = ts.reduce((a, t) => a + T[t].v, 0);
+    const rows = ts.map(t => { const o = T[t], g = gameOfTeam(dleg, t), w = g ? winnerOf(g, null) : null, cls = w ? (w === t ? "stW" : "stL") : "";
+      o.top.sort((a, b2) => b2.x - a.x);
+      const top = o.top.slice(0, 3).map(e => `${e.mine ? "<b>" : ""}${esc(e.name)}${e.mine ? "</b>" : ""} ${e.x.toFixed(2)}×${e.p < 1 ? ` <span class="s2">(${Math.round(100 * e.p)}%)</span>` : ""}`).join(", ");
+      const avg = o.n > 0 ? o.v / o.n : 0, tilt = avg - V / N;
+      return `<tr class="${w && w !== t ? "dead" : ""}"><td style="white-space:nowrap"><span class="${cls}">${logo(t)} ${t}</span></td><td class="num">${(Math.round(o.n * 10) / 10).toString()}</td><td class="num s">${(100 * o.n / N).toFixed(1)}%</td><td class="num">${(100 * o.v / V).toFixed(1)}%</td><td class="num ${tilt > 0.04 ? "stL" : tilt < -0.04 ? "stW" : ""}">${avg.toFixed(2)}×</td><td class="num gold">${o.ours ? fmtN(o.ours) : ""}</td><td class="s">${top}${o.top.length > 3 ? ` <span class="s2">+${o.top.length - 3}</span>` : ""}</td></tr>`; }).join("");
+    byTeam = `<div class="hint" style="margin:4px 0 6px"><b>Who is on each team</b> — ${esc(dleg.label)} picks by team, in heads and in worth (${esc(DS[dli].src || "projection")}: ${fmtN(DS[dli].nLocked)} locked, ${fmtN(DS[dli].n - DS[dli].nLocked)} projected splits). <b>Worth %</b> is the team's share of the field's value; <b>Avg</b> above the field average (red) means a win there keeps the field's better entries alive, below (green) the weaker ones. Best = the highest-worth entries at ≥50% on the team.</div>
+      <div style="overflow:auto;margin-bottom:10px"><table class="games"><thead><tr><th>Team</th><th class="num">Entries</th><th class="num">Heads %</th><th class="num">Worth %</th><th class="num">Avg</th><th class="num gold">Ours</th><th>Best</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  const html = `${byTeam}<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.${evTxt}${legs.some(l => state.field[c][l.id] && state.field[c][l.id].proj && Object.keys(state.field[c][l.id].proj).length) ? ` A pick marked <sup>p</sup> is <b>projected</b>, not revealed (${esc((legs.map(l => state.field[c][l.id] && state.field[c][l.id].projSrc).find(Boolean)) || "projection")}).` : ""}${DS.some(Boolean) ? ` <sup>L</sup> = <b>locked</b> on the projection board, <sup>p</sup> with percentages = a <b>projected split</b> (${esc((DS.find(Boolean) || {}).src || "projection")}); Circa's official selections replace both.` : ""}</div>
     <div style="overflow:auto"><table class="games"><thead><tr><th class="num">#</th><th>Entry</th><th class="num">Worth</th>${evAdj ? '<th class="num" title="worth once through this week: ÷ the pick\'s EV (EV Board), rescaled to the field">If through</th>' : ""}${legTh}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`;
   return { html, n: list.length, nMine: list.filter(r => r.mine).length };
 }
