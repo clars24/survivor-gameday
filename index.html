@@ -611,7 +611,10 @@ function buildWorth(c, tab) {
     if (!N) for (const leg of legsForWeek(c, week)) { const fd = state.field[c][leg.id]; if (fd && fd.alive > 0) N = Number(fd.alive); }
     let X = 0; for (const x of listed.values()) X += x;
     const k = N > listed.size && N > X ? (N - X) / (N - listed.size) : 1;
-    const rec = { k, N, m: {}, norm: new Map(), nOurs, nField, fieldLo: lo, fieldHi: hi, pickMade: !!(tab._base && tab._base.pickMade) };
+    // pickMadeOurs false: the export carried no "Pick made" for OUR entries (Splash before the deadline, Dec 27 2026) — their
+    // values run along the board's own best path, not the pair we play, so ÷ our picks' win prob would inflate a contrarian pair
+    const rec = { k, N, m: {}, norm: new Map(), nOurs, nField, fieldLo: lo, fieldHi: hi, pickMade: !!(tab._base && tab._base.pickMade),
+                  pickMadeOurs: !(tab._base && tab._base.pickMadeOurs === false) };
     for (const [n, x] of listed) { rec.m[n] = x / k; rec.norm.set(normEnt(n), x / k); }
     return rec;
   }
@@ -1045,7 +1048,12 @@ function legUnits(c, leg, fd) {
     const uni = !!fd.evWinP;   // pick-made valuations: rescale every entry alike (ratios only), not just the adjusted ones
     const cc = uni ? (fixed + nfAdj > 0 ? alive / (fixed + nfAdj) : 1) : (nfAdj > 0 ? Math.max(0, alive - fixed) / nfAdj : 1);
     const rf = t => { const f = gt(t); return f === 1 && !uni ? 1 : f * cc; };
-    adj = { ev, c: cc, fPick, fixed, nfRaw, nfAdj, uni,
+    // our entries valued WITHOUT their pick (pickMadeOurs false): the board's path risk is unknown, so take it as the field's
+    // mean per-pick factor — neutral among ours; the engine then prices our actual picks itself (Corey, Dec 27 2026: a 1.72×
+    // "if through" on MIA+NO was the board's value, which never assumed Miami, divided by Miami's price)
+    const oursNeutral = uni && WORTH[c] && WORTH[c].pickMadeOurs === false;
+    adj = { ev, c: cc, fPick, fixed, nfRaw, nfAdj, uni, oursNeutral,
+            ofMine: ps => oursNeutral ? Math.pow(fPick, picks) * cc : (() => { const f = g(ps); return f === 1 && !uni ? 1 : f * cc; })(),
             of: ps => { const f = g(ps); return f === 1 && !uni ? 1 : f * cc; },
             rf,
             ofDist: e => { let a = 0, sm = 0; for (const t in e.p) { a += e.p[t] * rf(t); sm += e.p[t]; } return sm > 0 ? a / sm : 1; } };
@@ -1151,7 +1159,7 @@ function legAdjFactor(c, leg, ps) {
   const fd = state.field[c][leg.id];
   if (!fd || !(fd.alive > 0) || !fieldWeighted(c)) return 1;
   const P = legPairs(fd, leg, c, true);
-  return P && P.adj ? P.adj.of(ps) : 1;
+  return P && P.adj ? (P.adj.ofMine || P.adj.of)(ps) : 1;
 }
 /** The same factor for a field entry whose pick is a projected split (legDist entry e): its split's expected factor. */
 function legAdjFactorDist(c, leg, e) {
@@ -2297,7 +2305,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1798348906623";
+const BUILD_ID = "1798349613251";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
