@@ -1026,7 +1026,16 @@ function legUnits(c, leg, fd) {
     const raw = ps => { let f = 1; for (const t of ps) if (ev[t] > 0) f /= ev[t]; return f; };
     let r0 = 0, a0 = 0;
     for (const e of ents) if (e.ps.length >= picks) { const f = raw(e.ps); if (f !== 1) { r0 += e.u; a0 += e.u * f; } }
-    const fPick = r0 > 0 ? Math.pow(a0 / r0, 1 / picks) : 1;
+    let fPick = r0 > 0 ? Math.pow(a0 / r0, 1 / picks) : 1;
+    if (r0 === 0 && picks > 1) {
+      // no fully revealed entry yet (Splash before the deadline reveal, Dec 27 2026): an unrevealed partner pick is priced
+      // at the field's own mean per-pick factor — Σ pick mass × 1/EV(t) over the import's counts — so a field entry on two
+      // unknown picks carries two factors like our revealed pairs do, not one
+      let m0 = 0, a1 = 0;
+      for (const t in restOwn) { const m = restOwn[t]; m0 += m; a1 += ev[t] > 0 ? m / ev[t] : m; }
+      for (const d of dents) for (const t in d.e.p) { const m = d.u * d.e.p[t]; m0 += m; a1 += ev[t] > 0 ? m / ev[t] : m; }
+      if (m0 > 0) fPick = a1 / m0;
+    }
     const g = ps => raw(ps) * Math.pow(fPick, Math.max(0, picks - ps.length));
     const gt = t => (ev[t] > 0 ? 1 / ev[t] : 1) * Math.pow(fPick, picks - 1);   // an unrevealed pick-mass unit on t
     let fixed = 0, nfRaw = 0, nfAdj = 0;
@@ -2288,7 +2297,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1798348412607";
+const BUILD_ID = "1798348906623";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
