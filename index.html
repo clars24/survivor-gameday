@@ -1073,7 +1073,35 @@ function legAdjFactor(c, leg, ps) {
   const fd = state.field[c][leg.id];
   if (!fd || !(fd.alive > 0) || !fieldWeighted(c)) return 1;
   const P = legPairs(fd, leg, c, true);
-  return P && P.adj ? P.adj.of(ps) : 1;
+  return P && P.adj ? P.adj.of(ps) : projAdjFactor(c, leg, fd, ps);
+}
+/** PROJECTED week (an EV map but no pool column, so legUnits built nothing): the ÷EV factor for an entry whose pick IS
+ *  entered — ours, before the official selections load (Dec 30 2026, Corey: "apply the if through math to just our 2 buf
+ *  entries"). 1/EV per entered pick, an unentered pick on a ×2 leg at the field's mean per-pick factor, rescaled by the
+ *  constant that keeps the field's total at 100% over the import's projected counts. The field's own units are NOT
+ *  touched (legUnits still null): an entry with no pick entered stays at its worth. */
+const _projAdj = new WeakMap();
+function projAdjFactor(c, leg, fd, ps) {
+  if (!ps || !ps.length) return 1;
+  const ev = legEv(c, leg, fd);
+  if (!ev) return 1;
+  let rec = _projAdj.get(fd);
+  if (!rec || rec.ev !== fd.ev || rec.leg !== leg) {
+    const picks = leg.picks || 1;
+    let mEv = 0, mAdj = 0, mass = 0;
+    for (const t in fd.own || {}) { const m = (Number(fd.own[t]) || 0) / picks; if (!(m > 0)) continue; mass += m; if (ev[t] > 0) { mEv += m; mAdj += m / ev[t]; } }
+    const fPick = mEv > 0 ? mAdj / mEv : 1;                      // mean per-pick factor over the projected counts
+    const alive = Math.max(Number(fd.alive) || 0, mass), fixed = alive - mEv;
+    const nfAdj = mAdj * Math.pow(fPick, picks - 1);
+    rec = { ev: fd.ev, leg, fPick, c: nfAdj > 0 ? Math.max(0, alive - fixed) / nfAdj : 1 };
+    _projAdj.set(fd, rec);
+  }
+  const picks = leg.picks || 1;
+  let f = 1, hit = false;
+  for (const t of ps) if (ev[t] > 0) { f /= ev[t]; hit = true; }
+  if (!hit) return 1;
+  f *= Math.pow(rec.fPick, Math.max(0, picks - ps.length));
+  return f * rec.c;
 }
 /** Does this week's EV revaluation apply to the contest (an EV map on one of the week's legs, weighted field)? */
 function weekEvAdj(c, legs) { return fieldWeighted(c) && legs.some(leg => !!legEv(c, leg, state.field[c][leg.id])); }
@@ -2212,7 +2240,7 @@ async function poolRestore() {
 /* Self-update: every build stamps an id; a stale tab (phones especially hold old caches)
  * reloads itself when a newer build is live — shortly after boot, whenever the tab comes
  * back to the foreground, and every 10 min while hidden. Throttled to one check per 4 min. */
-const BUILD_ID = "1798489144698";
+const BUILD_ID = "1798654961237";
 let buildCheckAt = 0;
 async function checkBuild() {
   if (Date.now() - buildCheckAt < 240000) return;
@@ -3170,7 +3198,7 @@ function aliveEntriesHtml(c, b) {
     const status = r.lost ? `<span class="stL">✗ out</span>` : !r.pending ? `<span class="stW">✓ through</span>` : `<span class="stP">${r.revealed ? "pending" : "not revealed"}</span>`;
     return `<tr class="${r.mine ? "mineRow" : ""}${r.lost ? " dead" : ""}"><td class="num s2">${i + 1}</td><td style="white-space:nowrap">${esc(r.name)}${r.mine ? ' <span class="s2">(ours)</span>' : ""}</td><td class="num"${r.x == null ? ' style="color:var(--ink-3)"' : ""}>${r.x == null ? "—" : r.x.toFixed(2) + "×"}</td>${thru}${cells}<td>${status}</td></tr>`;
   }).join("");
-  const evTxt = evAdj ? ` <b>If through</b> is the entry's worth once it survives this week: worth ÷ the EV Board's EV of its pick${legs.some(l => l.picks > 1) ? " (÷ each pick on a ×2 leg)" : ""}, every revalued entry rescaled so the field still totals 100%; a team whose game was already played when the table was taken keeps its worth.` : "";
+  const evTxt = evAdj ? ` <b>If through</b> is the entry's worth once it survives this week: worth ÷ the EV Board's EV of its pick${legs.some(l => l.picks > 1) ? " (÷ each pick on a ×2 leg)" : ""}, every revalued entry rescaled so the field still totals 100%; a team whose game was already played when the table was taken keeps its worth.${legs.some(l => !(pool[c] && pool[c].legs && pool[c].legs[l.id])) ? " Projected field: only entries with an entered pick are revalued, the rescale uses the projected counts." : ""}` : "";
   const src = W ? (((state.worth[c] || {})._field || {}).src || ((state.worth[c] || {})._base || {}).src || "") : "";
   const html = `<div class="hint" style="margin:4px 0 6px">Every entry still in ${esc(CONTESTS[c].name)} entering ${esc(legs.map(l => l.label).join(" + "))}, its worth in × the average alive entry${src ? ` (${esc(src)})` : " (no valuation loaded)"} and this week's pick with its result. Ours are highlighted.${evTxt}${legs.some(l => state.field[c][l.id] && state.field[c][l.id].proj && Object.keys(state.field[c][l.id].proj).length) ? ` A pick marked <sup>p</sup> is <b>projected</b>, not revealed (${esc((legs.map(l => state.field[c][l.id] && state.field[c][l.id].projSrc).find(Boolean)) || "projection")}).` : ""}</div>
     <div style="overflow:auto"><table class="games"><thead><tr><th class="num">#</th><th>Entry</th><th class="num">Worth</th>${evAdj ? '<th class="num" title="worth once through this week: ÷ the pick\'s EV (EV Board), rescaled to the field">If through</th>' : ""}${legTh}<th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`;
